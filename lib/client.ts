@@ -33,7 +33,14 @@ export type Config = {
   maxChunkSize?: number;
   maxSize: number;
 };
-export type Invite = { url: string; qr: string; expires: number };
+export type Invite = {
+  url: string;
+  qr: string;
+  expires: number;
+  code?: string;
+  codeExpires?: number;
+};
+export type JoinRequest = { id: string; name: string };
 export async function request<T>(
   path: string,
   token = "",

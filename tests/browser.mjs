@@ -100,16 +100,26 @@ try {
     });
   const pairs = Number(process.env.BROWSER_PAIRS || 1),
     start = Date.now();
-  async function exercise(i) {
+  async function exercise(i, via = "link") {
     const a = await page(),
       b = await page();
     await a.goto(origin);
     await a.getByRole("button", { name: "Create link" }).click();
     await a.getByAltText("Single-use pairing QR code").waitFor();
-    const url = await a.evaluate(
-      () => JSON.parse(sessionStorage.getItem("vimalshare-room")).url,
-    );
-    await b.goto(url);
+    if (via === "code") {
+      // Join by typing the 6-digit code; the link owner must allow the device.
+      const code = (await a.getByLabel("Join code").innerText()).replace(/\s/g, "");
+      assert.match(code, /^\d{6}$/);
+      await b.goto(origin);
+      await b.getByLabel("Join with code").fill(code);
+      await b.getByRole("button", { name: "Join", exact: true }).click();
+      await a.getByRole("button", { name: "Allow", exact: true }).click();
+    } else {
+      const url = await a.evaluate(
+        () => JSON.parse(sessionStorage.getItem("vimalshare-room")).url,
+      );
+      await b.goto(url);
+    }
     await a
       .getByText("Peer connected", { exact: true })
       .first()
@@ -130,10 +140,14 @@ try {
       assert.deepEqual(await readFile(file), bytes);
     }
   }
-  await Promise.all(Array.from({ length: pairs }, (_, i) => exercise(i)));
+  await Promise.all([
+    ...Array.from({ length: pairs }, (_, i) => exercise(i)),
+    exercise(pairs, "code"),
+  ]);
   console.log(
     JSON.stringify({
-      verifiedRtcPairs: pairs,
+      verifiedRtcPairs: pairs + 1,
+      joinedByCode: 1,
       bytesEachDirection: bytes.length,
       elapsedSeconds: (Date.now() - start) / 1000,
     }),

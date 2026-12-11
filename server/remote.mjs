@@ -1,7 +1,7 @@
 import { Server } from "socket.io";
 import Redis from "ioredis";
 import { createAdapter } from "@socket.io/redis-adapter";
-import { createHmac } from "node:crypto";
+import { createHmac, randomInt } from "node:crypto";
 import path from "node:path";
 import { createWebServer, listen } from "./http.mjs";
 import { id, secret, hash, fail, json, jsonBody, qrSvg, GiB } from "./util.mjs";
@@ -38,6 +38,14 @@ export async function startRemote(opts = {}) {
     memory.delete(k);
     return v && v.exp > Date.now() ? v.val : null;
   };
+  // Set only when no live value exists. Keeps join codes unique among active rooms.
+  const claim = async (k, v, ttl) => {
+    if (redis) return (await redis.set(key(k), v, "EX", ttl, "NX")) === "OK";
+    const current = memory.get(k);
+    if (current && current.exp > Date.now()) return false;
+    memory.set(k, { val: v, exp: Date.now() + ttl * 1000 });
+    return true;
+  };
   async function rate(k, max, seconds) {
     if (redis) {
       const n = await redis.eval(
@@ -65,6 +73,45 @@ export async function startRemote(opts = {}) {
     await set("device:" + hash(token), JSON.stringify({ room, role }), 86400);
     return token;
   }
+  // A room admits one guest. Its "slot" key exists until a link join or an approved code join takes it.
+  const INVITE_TTL = 600,
+    CODE_TTL = 300,
+    REQUEST_TTL = 60;
+  async function issueInvite(room) {
+    const invite = secret();
+    await set("invite:" + hash(invite), room, INVITE_TTL);
+    let code;
+    for (let i = 0; i < 10 && !code; i++) {
+      const candidate = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      if (await claim("code:" + candidate, room, CODE_TTL)) code = candidate;
+    }
+    if (!code) fail(503, "Please try again later.");
+    const link = origin + "/#remote=" + invite,
+      now = Date.now();
+    return {
+      url: link,
+      qr: qrSvg(link),
+      expires: now + INVITE_TTL * 1000,
+      code,
+      codeExpires: now + CODE_TTL * 1000,
+    };
+  }
+  // A 6-digit code is guessable, so a code join waits for the owner to allow it.
+  async function decide({ room, role }, request, allow) {
+    if (
+      role !== "owner" ||
+      typeof request !== "string" ||
+      !/^[a-f0-9]{32}$/.test(request)
+    )
+      return;
+    const encoded = await get("request:" + request);
+    if (!encoded) return;
+    const r = JSON.parse(encoded);
+    if (r.room !== room || r.state !== "pending") return;
+    r.state =
+      allow === true && (await take("slot:" + room)) ? "approved" : "denied";
+    await set("request:" + request, JSON.stringify(r), REQUEST_TTL);
+  }
   function allowed(req) {
     return (
       req.headers.host === new URL(origin).host &&
@@ -88,16 +135,12 @@ export async function startRemote(opts = {}) {
         : req.socket.remoteAddress;
       if (url.pathname === "/api/rooms") {
         await rate("create:" + ip, opts.createLimit || 30, 600);
-        const room = id(),
-          invite = secret();
-        await set("invite:" + hash(invite), room, 600);
-        const link = origin + "/#remote=" + invite;
+        const room = id();
+        await set("slot:" + room, "1", 86400);
         return json(res, {
           token: await grant(room, "owner"),
           role: "owner",
-          url: link,
-          qr: qrSvg(link),
-          expires: Date.now() + 600000,
+          ...(await issueInvite(room)),
         });
       }
       if (url.pathname === "/api/rooms/join") {
@@ -105,8 +148,70 @@ export async function startRemote(opts = {}) {
         if (typeof body.invite !== "string" || body.invite.length !== 43)
           fail(400, "Invalid invite.");
         const room = await take("invite:" + hash(body.invite));
-        if (!room) fail(410, "Link expired or already used.");
+        if (!room || !(await take("slot:" + room)))
+          fail(410, "Link expired or already used.");
         return json(res, { token: await grant(room, "guest"), role: "guest" });
+      }
+      if (url.pathname === "/api/rooms/code") {
+        await rate("code-try:" + ip, 20, 600);
+        const code =
+          typeof body.code === "string" ? body.code.replace(/\s/g, "") : "";
+        if (!/^\d{6}$/.test(code)) fail(400, "Enter the 6-digit code.");
+        // Single use from the moment it is entered, whatever the owner decides.
+        const room = await take("code:" + code);
+        if (!room || !(await get("slot:" + room)))
+          fail(410, "Code expired or already used.");
+        const name =
+          (typeof body.name === "string" ? body.name : "")
+            .replace(/[\x00-\x1f\x7f<>]/g, "")
+            .trim()
+            .slice(0, 40) || "Another device";
+        const request = id(),
+          ticket = secret();
+        await set(
+          "request:" + request,
+          JSON.stringify({ room, name, ticket: hash(ticket), state: "pending" }),
+          REQUEST_TTL,
+        );
+        io.to(room + ":owner").emit("join-request", { id: request, name });
+        return json(res, { request, ticket });
+      }
+      if (url.pathname === "/api/rooms/code/status") {
+        await rate("code-status:" + ip, 300, 600);
+        if (
+          typeof body.request !== "string" ||
+          !/^[a-f0-9]{32}$/.test(body.request) ||
+          typeof body.ticket !== "string"
+        )
+          fail(400, "Invalid request.");
+        const encoded = await get("request:" + body.request);
+        if (!encoded) return json(res, { state: "expired" });
+        const r = JSON.parse(encoded);
+        if (r.ticket !== hash(body.ticket)) fail(404, "Unknown request.");
+        if (r.state === "pending") return json(res, { state: "pending" });
+        // Hand the answer out once, so only one poll can receive the guest token.
+        if (!(await take("request:" + body.request)))
+          return json(res, { state: "expired" });
+        if (r.state === "approved")
+          return json(res, {
+            state: "approved",
+            token: await grant(r.room, "guest"),
+            role: "guest",
+          });
+        return json(res, { state: "denied" });
+      }
+      if (url.pathname === "/api/rooms/renew") {
+        const d = await auth(
+          req.headers.authorization?.replace(/^Bearer /, ""),
+        );
+        if (d.role !== "owner") fail(403, "Only the link owner can renew it.");
+        await rate("renew:" + d.room, 30, 3600);
+        if (!(await get("slot:" + d.room)))
+          fail(
+            409,
+            "A device already joined this session. Leave it to invite another.",
+          );
+        return json(res, await issueInvite(d.room));
       }
       if (url.pathname === "/api/ice") {
         const d = await auth(
@@ -157,6 +262,10 @@ export async function startRemote(opts = {}) {
     await s.join(room + ":" + role);
     s.to(peer).emit("peer");
     s.on("ready", () => s.to(peer).emit("peer"));
+    if (role === "owner")
+      s.on("join-decision", (msg) => {
+        void decide(s.data, msg?.id, msg?.allow).catch(() => {});
+      });
     let count = 0;
     const reset = setInterval(() => {
       count = 0;
@@ -184,6 +293,9 @@ export async function startRemote(opts = {}) {
   return {
     port,
     web,
+    // Same path as an owner's "join-decision" socket message; lets tests decide without a socket.
+    decideJoin: async (token, request, allow) =>
+      decide(await auth(token), request, allow),
     close: async () => {
       await new Promise((r) => io.close(r));
       await sub?.quit();

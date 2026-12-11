@@ -6,6 +6,7 @@ import {
   request,
   type Transfer,
   type Invite,
+  type JoinRequest,
 } from "./client";
 
 type Room = Partial<Invite> & { token: string; role: "owner" | "guest" };
@@ -80,6 +81,7 @@ export class Remote {
     public room: Room,
     private notify: Notice,
     private error: (s: string) => void,
+    onJoinRequest?: (r: JoinRequest) => void,
   ) {
     try {
       for (const t of JSON.parse(
@@ -103,6 +105,14 @@ export class Remote {
         .then(() => this.signal(s))
         .catch((e) => this.error(describe(e)));
     });
+    this.socket.on("join-request", (r: JoinRequest) => {
+      if (
+        room.role === "owner" &&
+        /^[a-f0-9]{32}$/.test(r?.id) &&
+        typeof r.name === "string"
+      )
+        onJoinRequest?.({ id: r.id, name: r.name.slice(0, 40) });
+    });
     this.socket.on("connect_error", (e) => this.error(e.message));
     this.socket.on("left", () => this.reset());
     this.socket.on("disconnect", () => this.reset());
@@ -111,6 +121,10 @@ export class Remote {
   }
   get online() {
     return this.channel?.readyState === "open";
+  }
+  // Answer a device that entered this room's join code.
+  decide(id: string, allow: boolean) {
+    this.socket.emit("join-decision", { id, allow });
   }
   private publish() {
     const list = [...this.items.values()].sort((a, b) => b.created - a.created);

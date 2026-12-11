@@ -29,11 +29,13 @@ import {
 import {
   request,
   describe,
+  deviceName,
   size,
   type Config,
   type Snapshot,
   type Transfer,
   type Invite,
+  type JoinRequest,
 } from "../lib/client";
 import { boot, type Room } from "../lib/boot";
 import { Nearby } from "../lib/nearby";
@@ -62,6 +64,10 @@ export default function Page() {
     [scan, setScan] = useState(false),
     [clock, setClock] = useState(Date.now());
   const [verifications, setVerifications] = useState<Record<string, Verification>>({});
+  const [joinRequest, setJoinRequest] = useState<JoinRequest>(),
+    [joinCode, setJoinCode] = useState(""),
+    [codeWaiting, setCodeWaiting] = useState(false);
+  const joinTask = useRef<{ cancelled: boolean } | null>(null);
   const checking = useRef(new Set<string>());
   const local = useRef<Nearby | null>(null),
     remote = useRef<Remote | null>(null),
@@ -149,15 +155,34 @@ export default function Page() {
         setRoute(path);
       },
       setError,
+      setJoinRequest,
     );
     remote.current = client;
     if (room.url && room.qr && room.expires)
-      setInvite({ url: room.url, qr: room.qr, expires: room.expires });
+      setInvite({
+        url: room.url,
+        qr: room.qr,
+        expires: room.expires,
+        code: room.code,
+        codeExpires: room.codeExpires,
+      });
     return () => {
       client.dispose();
       remote.current = null;
     };
   }, [room, isRemote]);
+  // An unanswered request expires on the server after 60 s.
+  useEffect(() => {
+    if (!joinRequest) return;
+    const timer = setTimeout(() => setJoinRequest(undefined), 60000);
+    return () => clearTimeout(timer);
+  }, [joinRequest]);
+  useEffect(
+    () => () => {
+      if (joinTask.current) joinTask.current.cancelled = true;
+    },
+    [],
+  );
   async function createRoom() {
     const r = await request<Room>("/api/rooms", "", {});
     sessionStorage.setItem("vimalshare-room", JSON.stringify(r));
@@ -170,7 +195,60 @@ export default function Page() {
     setRoom(undefined);
     setItems([]);
     setInvite(undefined);
+    setJoinRequest(undefined);
     setOnline(false);
+  }
+  async function renewInvite() {
+    if (!room) return;
+    const next = await request<Invite>("/api/rooms/renew", room.token, {});
+    // Update storage without replacing `room`: a new room object would rebuild the connection.
+    sessionStorage.setItem(
+      "vimalshare-room",
+      JSON.stringify({ ...room, ...next }),
+    );
+    setInvite(next);
+  }
+  async function joinWithCode() {
+    const code = joinCode.replace(/\s/g, "");
+    if (!/^\d{6}$/.test(code)) throw Error("Enter the 6-digit code.");
+    const task = { cancelled: false };
+    joinTask.current = task;
+    setCodeWaiting(true);
+    try {
+      const asked = await request<{ request: string; ticket: string }>(
+        "/api/rooms/code",
+        "",
+        { code, name: deviceName() },
+      );
+      const end = Date.now() + 65000;
+      while (!task.cancelled) {
+        await new Promise((r) => setTimeout(r, 1000));
+        if (task.cancelled) return;
+        const s = await request<{ state: string; token?: string }>(
+          "/api/rooms/code/status",
+          "",
+          asked,
+        );
+        if (s.state === "approved" && s.token) {
+          const joined: Room = { token: s.token, role: "guest" };
+          sessionStorage.setItem("vimalshare-room", JSON.stringify(joined));
+          setJoinCode("");
+          setRoom(joined);
+          return;
+        }
+        if (s.state === "denied")
+          throw Error("The other device declined. Ask for a new code.");
+        if (s.state === "expired" || Date.now() > end)
+          throw Error("No answer from the other device. Ask for a new code.");
+      }
+    } finally {
+      if (joinTask.current === task) joinTask.current = null;
+      setCodeWaiting(false);
+    }
+  }
+  function answerJoin(allow: boolean) {
+    if (joinRequest) remote.current?.decide(joinRequest.id, allow);
+    setJoinRequest(undefined);
   }
   function select(fs: FileList | null) {
     if (!fs) return;
@@ -402,6 +480,25 @@ export default function Page() {
               </button>
             </div>
           )}
+          {joinRequest && (
+            <div role="alert" className="alert row join-request">
+              <ShieldCheck size={17} />
+              <span>
+                <strong>{joinRequest.name}</strong> wants to join with your
+                code.
+              </span>
+              <span className="row">
+                <button className="primary" onClick={() => answerJoin(true)}>
+                  <Check />
+                  Allow
+                </button>
+                <button className="secondary" onClick={() => answerJoin(false)}>
+                  <X />
+                  Deny
+                </button>
+              </span>
+            </div>
+          )}
           {tab === "Workspace" && (
             <>
               <div className="mode-switch">
@@ -490,6 +587,28 @@ export default function Page() {
                       </div>
                     )}
                   </div>
+                  {isRemote && activeInvite && invite?.code && (
+                    <div className="join-code">
+                      <small>Or type this code on the other device</small>
+                      {(invite.codeExpires ?? 0) > clock ? (
+                        <>
+                          <strong aria-label="Join code">
+                            {invite.code.slice(0, 3)} {invite.code.slice(3)}
+                          </strong>
+                          <small>
+                            Valid for{" "}
+                            {Math.max(
+                              1,
+                              Math.ceil((invite.codeExpires! - clock) / 60000),
+                            )}{" "}
+                            min · you approve each device
+                          </small>
+                        </>
+                      ) : (
+                        <strong className="muted">Code expired</strong>
+                      )}
+                    </div>
+                  )}
                   <div className="card-footer">
                     {activeInvite ? (
                       <>
@@ -540,6 +659,19 @@ export default function Page() {
                         Create link
                       </button>
                     )}
+                    {isRemote &&
+                      room?.role === "owner" &&
+                      !online &&
+                      (!activeInvite ||
+                        (invite?.codeExpires ?? 0) <= clock) && (
+                        <button
+                          className="secondary"
+                          onClick={() => void run(renewInvite)}
+                        >
+                          <RefreshCw />
+                          New invite
+                        </button>
+                      )}
                     {!host && !isRemote && !me && (
                       <button
                         className="secondary"
@@ -550,6 +682,57 @@ export default function Page() {
                       </button>
                     )}
                   </div>
+                  {isRemote && !room && (
+                    <form
+                      className="code-join"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void run(joinWithCode);
+                      }}
+                    >
+                      <label htmlFor="join-code">Join with code</label>
+                      <div className="row">
+                        <input
+                          id="join-code"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          placeholder="6-digit code"
+                          maxLength={7}
+                          value={joinCode}
+                          disabled={codeWaiting}
+                          onChange={(e) =>
+                            setJoinCode(e.target.value.replace(/[^\d ]/g, ""))
+                          }
+                        />
+                        {codeWaiting ? (
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => {
+                              if (joinTask.current)
+                                joinTask.current.cancelled = true;
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        ) : (
+                          <button
+                            type="submit"
+                            className="secondary"
+                            disabled={joinCode.replace(/\s/g, "").length !== 6}
+                          >
+                            <ChevronRight />
+                            Join
+                          </button>
+                        )}
+                      </div>
+                      {codeWaiting && (
+                        <small className="muted">
+                          Waiting for the other device to allow…
+                        </small>
+                      )}
+                    </form>
+                  )}
                 </section>
                 <section className="send-card">
                   <div className="card-head">
