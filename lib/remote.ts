@@ -275,6 +275,8 @@ export class Remote {
       b.filled += raw.byteLength;
       if (b.filled === b.data.length) {
         const t = this.items.get(b.id)!;
+        // Transferring the buffer to the disk worker detaches it on this thread.
+        const blockEnd = b.offset + b.filled;
         this.block = undefined;
         if (t.state === "active") {
           const disk = await this.disk(t);
@@ -287,7 +289,7 @@ export class Remote {
             this.touched = Date.now();
           }
         }
-        this.sendStatus(t, b.offset + b.data.length);
+        this.sendStatus(t, blockEnd);
         this.publish();
       }
       return;

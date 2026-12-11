@@ -60,8 +60,10 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
         postMessage: (data) => queueMicrotask(() => this.onmessage({ data })),
       };
       vm.runInNewContext(sources[1], { self, navigator });
-      this.postMessage = (data) =>
-        queueMicrotask(() => self.onmessage({ data }));
+      this.postMessage = (data, transfer = []) => {
+        const received = structuredClone(data, { transfer });
+        queueMicrotask(() => self.onmessage({ data: received }));
+      };
     }
     terminate() {}
   }
@@ -134,7 +136,7 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
     [a, b, "first"],
     [b, a, "second"],
   ]) {
-    const bytes = randomBytes(2300000);
+    const bytes = randomBytes(8_900_003);
     await sender.send(new File([bytes], name + ".bin"));
     await wait(() =>
       [...receiver.items.values()].some((i) => i.name === name + ".bin"),
