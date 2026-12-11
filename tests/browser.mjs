@@ -88,6 +88,21 @@ try {
     }
     await row.getByText("Verified", { exact: true }).waitFor();
     console.log("Nearby browser transfer verified in both directions.");
+    // A second laptop joins by opening the host address and typing the code; the host allows it.
+    await host.getByRole("button", { name: "Generate QR" }).click();
+    const code = (await host.getByLabel("Join code").innerText()).replace(/\s/g, "");
+    assert.match(code, /^\d{6}$/);
+    const laptop = await page();
+    await laptop.goto(local.base);
+    await laptop.getByLabel("Join with code").fill(code);
+    await laptop.getByRole("button", { name: "Join", exact: true }).click();
+    await host.getByRole("button", { name: "Allow", exact: true }).click();
+    const note = Buffer.from("Sent after joining Nearby with a code");
+    await select(laptop, "nearby-code.txt", note);
+    const joined = await accept(host, "nearby-code.txt");
+    await joined.getByText("Verified", { exact: true }).waitFor();
+    assert.deepEqual(await readFile(path.join(local.destination, "nearby-code.txt")), note);
+    console.log("Nearby join code verified.");
   }
   const port = process.env.PUBLIC_TEST_ORIGIN ? 0 : await freePort();
   const origin = process.env.PUBLIC_TEST_ORIGIN || "http://127.0.0.1:" + port;

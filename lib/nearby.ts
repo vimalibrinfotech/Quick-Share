@@ -3,6 +3,7 @@ import {
   checksum,
   request,
   describe,
+  type JoinRequest,
   type Snapshot,
   type Transfer,
 } from "./client";
@@ -45,6 +46,7 @@ export class Nearby {
     private notice: (s: string) => void,
     private connection: (v: boolean) => void,
     paired: () => void,
+    onJoinRequest?: (r: JoinRequest) => void,
   ) {
     this.batchSize = chunk;
     this.socket = io({
@@ -63,6 +65,10 @@ export class Nearby {
       () => void this.refresh().catch((e) => notice(describe(e))),
     );
     this.socket.on("paired", paired);
+    this.socket.on("join-request", (r: JoinRequest) => {
+      if (/^[a-f0-9]{32}$/.test(r?.id) && typeof r.name === "string")
+        onJoinRequest?.({ id: r.id, name: r.name.slice(0, 48) });
+    });
     this.socket.on("transfer", (t: Transfer) => this.merge(t));
     this.socket.connect();
     window.addEventListener("online", this.reconnect);
@@ -74,6 +80,10 @@ export class Nearby {
       if (!this.socket.connected || !this.reachable || (active && Date.now() - this.snapshotAt > 12_000))
         void this.refresh().catch(() => this.connection(false));
     }, 2500);
+  }
+  // Host only: answer a device that entered the invite's join code.
+  async decide(id: string, allow: boolean) {
+    await request("/api/join-code/decide", this.token, { request: id, allow });
   }
   refresh(): Promise<void> {
     if (!this.fetching)

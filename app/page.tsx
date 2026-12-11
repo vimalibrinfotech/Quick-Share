@@ -130,6 +130,7 @@ export default function Page() {
       setError,
       setOnline,
       () => setInvite(undefined),
+      setJoinRequest,
     );
     local.current = client;
     void client.refresh().catch((e) => setError(describe(e)));
@@ -214,9 +215,11 @@ export default function Page() {
     const task = { cancelled: false };
     joinTask.current = task;
     setCodeWaiting(true);
+    // Send by link asks the public service; Nearby asks the host laptop serving this page.
+    const endpoint = isRemote ? "/api/rooms/code" : "/api/join-code";
     try {
       const asked = await request<{ request: string; ticket: string }>(
-        "/api/rooms/code",
+        endpoint,
         "",
         { code, name: deviceName() },
       );
@@ -225,15 +228,20 @@ export default function Page() {
         await new Promise((r) => setTimeout(r, 1000));
         if (task.cancelled) return;
         const s = await request<{ state: string; token?: string }>(
-          "/api/rooms/code/status",
+          endpoint + "/status",
           "",
           asked,
         );
         if (s.state === "approved" && s.token) {
-          const joined: Room = { token: s.token, role: "guest" };
-          sessionStorage.setItem("vimalshare-room", JSON.stringify(joined));
           setJoinCode("");
-          setRoom(joined);
+          if (isRemote) {
+            const joined: Room = { token: s.token, role: "guest" };
+            sessionStorage.setItem("vimalshare-room", JSON.stringify(joined));
+            setRoom(joined);
+          } else {
+            sessionStorage.setItem("vimalshare-local", s.token);
+            setToken(s.token);
+          }
           return;
         }
         if (s.state === "denied")
@@ -247,7 +255,13 @@ export default function Page() {
     }
   }
   function answerJoin(allow: boolean) {
-    if (joinRequest) remote.current?.decide(joinRequest.id, allow);
+    if (joinRequest) {
+      if (isRemote) remote.current?.decide(joinRequest.id, allow);
+      else
+        void local.current
+          ?.decide(joinRequest.id, allow)
+          .catch((e) => setError(describe(e)));
+    }
     setJoinRequest(undefined);
   }
   function select(fs: FileList | null) {
@@ -562,7 +576,7 @@ export default function Page() {
                             ? "Scan this code with your phone camera."
                             : me
                               ? "Files travel over your local network."
-                              : "Scan the code shown on the host laptop."}
+                              : "Scan the code shown on the host laptop, or type its 6-digit code."}
                       </p>
                     </div>
                     <span className="card-icon">
@@ -599,9 +613,19 @@ export default function Page() {
                       </div>
                     )}
                   </div>
-                  {isRemote && activeInvite && invite?.code && (
+                  {activeInvite && invite?.code && (
                     <div className="join-code">
-                      <small>Or type this code on the other device</small>
+                      {isRemote ? (
+                        <small>Or type this code on the other device</small>
+                      ) : (
+                        <small>
+                          Or open{" "}
+                          <span className="join-address">
+                            {new URL(invite.url).host}
+                          </span>{" "}
+                          on the other laptop and type this code
+                        </small>
+                      )}
                       {(invite.codeExpires ?? 0) > clock ? (
                         <>
                           <strong aria-label="Join code">
@@ -694,7 +718,8 @@ export default function Page() {
                       </button>
                     )}
                   </div>
-                  {isRemote && !room && (
+                  {((isRemote && !room) ||
+                    (cfg?.mode === "nearby" && !host && !token)) && (
                     <form
                       className="code-join"
                       onSubmit={(e) => {

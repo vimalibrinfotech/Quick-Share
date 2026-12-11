@@ -11,10 +11,10 @@ VimalShare shares files in both directions between a laptop and a phone, between
 **Linux x64:** Download `VimalShare-linux-x64.tar.gz` from the [Releases](../../releases) page, extract it and run the `VimalShare` executable inside the extracted directory. The Linux archive contains Node.js, the built web app, fonts and server dependencies. The desktop folder picker uses Zenity. The default receive directory is `~/Downloads/VimalShare`.
 
 1. Enable the Android hotspot and connect the laptop to it. Open the launcher on the laptop. Keep its window open while sharing. The private host dashboard opens in the default browser. If the browser does not open, use the loopback URL printed in the launcher window.
-2. Scan the QR with the phone’s system camera. On a supported secure browser origin the **Scan QR code** action also uses the camera. For a plain HTTP hotspot page, use the system camera or paste the invite link.
+2. Scan the QR with the phone’s system camera. On a supported secure browser origin the **Scan QR code** action also uses the camera. For a plain HTTP hotspot page, use the system camera or paste the invite link. On a laptop without a camera, open the address shown under the QR (for example `192.168.43.12:4242`), type the 6-digit code in **Join with code**, and click **Allow** on the host.
 3. Choose one or more files and a receiving device. Click **Send files**, then **Accept** on the receiver. The offer appears before the phone reads the file for its checksum. After acceptance, the phone uploads while a background worker calculates the source checksum.
 4. Files addressed to the laptop are saved automatically after verification. For a guest receiver, **Save file** uses the browser download manager. Once the download finishes, select the saved copy with **Verify saved file**. VimalShare shows the percentage checked as it reads the file and compares its SHA-256 checksum. This extra step is necessary on browsers where an HTTP page cannot read the Downloads directory.
-5. The host can rotate an invite or choose another adapter in **Settings**. Each QR admits one guest and expires after ten minutes. New invites do not interrupt paired transfers. Close the launcher to stop sharing.
+5. The host can rotate an invite or choose another adapter in **Settings**. Each QR and its code admit one guest. The QR expires after ten minutes and the code after five. New invites do not interrupt paired transfers. Close the launcher to stop sharing.
 
 The **Transfers** history shows when a file was verified and the elapsed time from acceptance through verification, including pauses. For a phone download, the ready time describes when the host finished staging the verified file. The final verification time appears after the phone checks its saved copy. Earlier Nearby transfers show the recorded time from offer to verification, which includes any wait for acceptance.
 
@@ -56,7 +56,9 @@ docker compose config -q
 docker compose up -d --build
 ```
 
-Open the HTTPS address and click **Create link**. Send the private link to the other device, keep both browsers open, and accept the file. A link can be claimed once. To make a new one, leave the old session in Settings and create a new link. Guest browsers and the owner can both send files. The public service has no file upload endpoint.
+Open the HTTPS address and click **Create link**. Send the private link to the other device, keep both browsers open, and accept the file. A link can be claimed once. If it expires before anyone joins, click **New invite**. Once a device has joined, leave the session in Settings to invite another. Guest browsers and the owner can both send files. The public service has no file upload endpoint.
+
+**Join with a code.** A laptop without a camera can open the same address and type the 6-digit code shown under the QR into **Join with code**, instead of using the link. In Nearby mode, it opens the host address shown with the code. Because a short code can be guessed, the device that created the invite must click **Allow** before the other device joins. A code works once, expires after five minutes, and each network address gets 20 attempts per ten minutes.
 
 ## Architecture and storage
 

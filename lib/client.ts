@@ -131,5 +131,9 @@ export function deviceName() {
         ? "Windows laptop"
         : /Mac/i.test(ua)
           ? "Mac"
-          : "Browser device";
+          : /CrOS/i.test(ua)
+            ? "Chromebook"
+            : /Linux/i.test(ua)
+              ? "Linux laptop"
+              : "Browser device";
 }

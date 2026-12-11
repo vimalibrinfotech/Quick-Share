@@ -222,3 +222,65 @@ test("private one-use invite, receiver approval, interrupted retry, digest and r
     422,
   );
 });
+test("Nearby join codes need host approval, expire, are single use and rate limited", async (t) => {
+  const listen = process.env.VIMALSHARE_TEST_TRANSPORT === "tcp";
+  const h = await harness({ listen });
+  t.after(h.cleanup);
+  const invite = async () => (await h.call("/api/invite", h.hostToken, {})).body;
+  const ask = (code, name) => h.call("/api/join-code", "", { code, name });
+  const status = (asked) =>
+    h.call("/api/join-code/status", "", { request: asked.request, ticket: asked.ticket });
+  const decide = (request, allow, token = h.hostToken) =>
+    h.call("/api/join-code/decide", token, { request, allow });
+
+  const first = await invite();
+  assert.match(first.code, /^\d{6}$/);
+  assert.ok(Math.abs(first.codeExpires - Date.now() - 300000) < 5000);
+  const wrong = String((Number(first.code) + 1) % 1e6).padStart(6, "0");
+  assert.equal((await ask(wrong)).r.status, 403);
+
+  // A wrong guess leaves the invite usable; the right code (spaces allowed) asks the host.
+  const asked = (await ask(first.code.slice(0, 3) + " " + first.code.slice(3), "Laptop B")).body;
+  assert.equal((await status(asked)).body.state, "pending");
+  assert.equal((await status({ ...asked, ticket: "x".repeat(43) })).r.status, 404);
+  const [group, token] = new URL(first.url).hash.slice(6).split(".");
+  assert.equal((await h.call("/api/join", "", { group, token })).r.status, 403);
+  assert.equal((await ask(first.code)).r.status, 403);
+
+  // Only the host can decide. A denied device learns it once.
+  const other = await h.join();
+  assert.equal((await decide(asked.request, true, other.token)).r.status, 404);
+  assert.equal((await status(asked)).body.state, "pending");
+  await decide(asked.request, false);
+  assert.equal((await status(asked)).body.state, "denied");
+  assert.equal((await status(asked)).body.state, "expired");
+
+  // Allowed: the device is paired and its token works.
+  const second = await invite();
+  const allowed = (await ask(second.code, "Laptop C")).body;
+  await decide(allowed.request, true);
+  const paired = (await status(allowed)).body;
+  assert.equal(paired.state, "approved");
+  const state = (await h.call("/api/state", paired.token)).body;
+  assert.equal(state.device, paired.device);
+  assert.ok(state.devices.some((d) => d.id === paired.device && d.name === "Laptop C"));
+  assert.equal((await status(allowed)).body.state, "expired");
+
+  // Codes expire after 5 minutes, unanswered requests after 60 seconds.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const late = await invite();
+  t.mock.timers.tick(300001);
+  assert.equal((await ask(late.code)).r.status, 403);
+  const fresh = await invite();
+  const waiting = (await ask(fresh.code)).body;
+  t.mock.timers.tick(60001);
+  assert.equal((await status(waiting)).body.state, "expired");
+  t.mock.timers.reset();
+
+  // One address gets 20 code attempts per 10 minutes.
+  const limited = await harness({ listen });
+  t.after(limited.cleanup);
+  for (let i = 0; i < 20; i++)
+    assert.equal((await limited.call("/api/join-code", "", { code: "000000" })).r.status, 403);
+  assert.equal((await limited.call("/api/join-code", "", { code: "000000" })).r.status, 429);
+});

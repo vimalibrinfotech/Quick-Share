@@ -536,6 +536,13 @@ button svg {
   font-size: 1rem;
   letter-spacing: 0;
 }
+/* Nearby: the host address the other laptop types before the code. */
+.join-address {
+  color: var(--ink);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .code-join {
   display: grid;
   gap: 8px;

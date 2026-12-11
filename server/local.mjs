@@ -1,4 +1,5 @@
 import { Server } from "socket.io";
+import { randomInt } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
 import { Inbox } from "./inbox.mjs";
@@ -52,7 +53,30 @@ export async function startLocal(options = {}) {
   let invite = null,
     port;
   const recent = new Map(),
-    tickets = new Map();
+    tickets = new Map(),
+    codeAttempts = new Map(),
+    statusAttempts = new Map(),
+    requests = new Map();
+  function limitAttempts(map, key, max, windowMs) {
+    const bucket = map.get(key);
+    const attempts =
+      bucket?.until > Date.now()
+        ? bucket
+        : { count: 0, until: Date.now() + windowMs };
+    if (attempts.count >= max)
+      fail(429, "Too many attempts. Try again in a few minutes.");
+    attempts.count++;
+    map.set(key, attempts);
+  }
+  // Create a paired guest device and tell the host dashboard.
+  function pair(name) {
+    const token = secret(),
+      device = id();
+    devices[hash(token)] = { id: device, name, until: Date.now() + DAY };
+    saveJSON(deviceFile, devices);
+    io.to("host").emit("paired");
+    return { token, device };
+  }
   function allow(req) {
     const host = req.headers.host;
     const address = req.socket.localAddress?.replace("::ffff:", "");
@@ -145,13 +169,60 @@ export async function startLocal(options = {}) {
           String(body.name || "Guest device")
             .trim()
             .slice(0, 48) || "Guest device";
-        const token = secret(),
-          device = id();
         invite = null;
-        devices[hash(token)] = { id: device, name, until: Date.now() + DAY };
-        saveJSON(deviceFile, devices);
-        io.to("host").emit("paired");
-        return json(res, { token, device });
+        return json(res, pair(name));
+      }
+      // A 6-digit code is guessable, so a code join waits for the host to allow it.
+      if (p === "/api/join-code" && m === "POST") {
+        limitAttempts(codeAttempts, req.socket.remoteAddress, 20, 600000);
+        const body = await jsonBody(req);
+        const code =
+          typeof body.code === "string" ? body.code.replace(/\s/g, "") : "";
+        if (
+          !/^\d{6}$/.test(code) ||
+          !invite ||
+          invite.until <= Date.now() ||
+          invite.codeUntil <= Date.now() ||
+          code !== invite.code
+        )
+          fail(403, "Invalid or expired code. Ask for a new one.");
+        // The code and its QR are single use from the moment the code is entered.
+        invite = null;
+        const name =
+          String(body.name || "Guest device")
+            .replace(/[\x00-\x1f\x7f]/g, "")
+            .trim()
+            .slice(0, 48) || "Guest device";
+        const request = id(),
+          ticket = secret();
+        requests.set(request, {
+          name,
+          digest: hash(ticket),
+          state: "pending",
+          until: Date.now() + 60000,
+        });
+        io.to("host").emit("join-request", { id: request, name });
+        return json(res, { request, ticket });
+      }
+      if (p === "/api/join-code/status" && m === "POST") {
+        limitAttempts(statusAttempts, req.socket.remoteAddress, 300, 600000);
+        const body = await jsonBody(req);
+        const r =
+          typeof body.request === "string"
+            ? requests.get(body.request)
+            : undefined;
+        if (!r || r.until <= Date.now()) return json(res, { state: "expired" });
+        if (typeof body.ticket !== "string" || hash(body.ticket) !== r.digest)
+          fail(404, "Unknown request.");
+        if (r.state === "pending") return json(res, { state: "pending" });
+        // Hand the answer out once, so only one poll can receive the device token.
+        requests.delete(body.request);
+        return json(
+          res,
+          r.state === "approved"
+            ? { state: "approved", ...pair(r.name) }
+            : { state: "denied" },
+        );
       }
       const download = /^\/api\/files\/([a-f0-9]{32})\/download$/.exec(p);
       const bearer = req.headers.authorization?.replace(/^Bearer /, "");
@@ -192,11 +263,35 @@ export async function startLocal(options = {}) {
           );
         settings.address = address;
         saveJSON(settingsFile, settings);
-        const token = secret();
-        invite = { digest: hash(token), until: Date.now() + 600000 };
+        const token = secret(),
+          now = Date.now();
+        invite = {
+          digest: hash(token),
+          until: now + 600000,
+          code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
+          codeUntil: now + 300000,
+        };
         const link =
           "http://" + address + ":" + port + "/#join=" + group + "." + token;
-        return json(res, { url: link, qr: qrSvg(link), expires: invite.until });
+        return json(res, {
+          url: link,
+          qr: qrSvg(link),
+          expires: invite.until,
+          code: invite.code,
+          codeExpires: invite.codeUntil,
+        });
+      }
+      if (p === "/api/join-code/decide" && m === "POST" && device === "host") {
+        const body = await jsonBody(req);
+        const r =
+          typeof body.request === "string"
+            ? requests.get(body.request)
+            : undefined;
+        if (r && r.state === "pending" && r.until > Date.now()) {
+          r.state = body.allow === true ? "approved" : "denied";
+          r.until = Date.now() + 60000;
+        }
+        return json(res, { ok: true });
       }
       if (
         p === "/api/folder" &&
@@ -305,7 +400,8 @@ export async function startLocal(options = {}) {
   function prune() {
     inbox.prune();
     for (const [k, v] of tickets) if (v.until < Date.now()) tickets.delete(k);
-    for (const [k, v] of recent) if (v.until < Date.now()) recent.delete(k);
+    for (const map of [recent, codeAttempts, statusAttempts, requests])
+      for (const [k, v] of map) if (v.until < Date.now()) map.delete(k);
     let devicesChanged = false;
     for (const [k, v] of Object.entries(devices))
       if (v.until < Date.now()) {
