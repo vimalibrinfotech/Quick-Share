@@ -70,7 +70,10 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
   const socket = { on() {}, connect() {}, disconnect() {}, emit() {} };
   const modules = {
     "socket.io-client": { io: () => socket },
-    "./client": { checksum: digestFile, describe: (e) => e.message },
+    "./client": {
+      checksum: (file, options = {}) => digestFile(file, options.onProgress),
+      describe: (e) => e.message,
+    },
     "./storage": { trackTemp: async () => {}, removeTemp: async () => {} },
   };
   const exports = {};
@@ -84,6 +87,7 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
     Date,
     setTimeout,
     clearTimeout,
+    AbortController,
     ArrayBuffer,
     Uint8Array,
   });

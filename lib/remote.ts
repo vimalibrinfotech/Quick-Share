@@ -16,6 +16,8 @@ type Signal = {
 };
 type Notice = (items: Transfer[], peer: boolean, route: string) => void;
 const BLOCK = 1024 * 1024;
+// Verification gives up after this long without progress, then retries over a fresh connection.
+const STALL_MS = 30_000;
 const storageKey = (room: Room) =>
   "vimalshare-transfers-" + room.token.slice(0, 20);
 async function fileHandle(id: string) {
@@ -71,6 +73,7 @@ export class Remote {
   private signalChain = Promise.resolve();
   private pendingIce: RTCIceCandidateInit[] = [];
   private closed = false;
+  private recovering = false;
   private retry?: ReturnType<typeof setTimeout>;
   private ack?: { id: string; end: number };
   constructor(
@@ -423,15 +426,56 @@ export class Remote {
       t.state === "active" &&
       t.offset === t.size
     ) {
-      await this.disk(t);
-      await this.sink!.disk.close();
+      const sink = await this.disk(t);
+      // Detach first: if closing fails, the next attempt must open a new worker, not reuse a terminated one.
       this.sink = undefined;
-      const digest = await checksum(await (await fileHandle(t.id)).getFile());
+      const digest = await this.verify(t, sink);
       t.state = digest === t.expected ? "verified" : "failed";
       t.sha256 = digest;
       if (t.state === "verified") t.completedAt = Date.now();
+      if (this.recovering) {
+        this.recovering = false;
+        this.error("");
+      }
       this.sendStatus(t);
       this.publish();
+    }
+  }
+  // Browser storage calls can stop answering, which left a finished file at "Verifying file" forever.
+  // After STALL_MS without progress, throw instead: the connection resets and the sender's next
+  // "finish" message starts verification again.
+  private async verify(t: Transfer, sink: Disk) {
+    const watchdog = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => watchdog.abort(Error("Verification stalled. Retrying…")),
+        STALL_MS,
+      );
+    };
+    const stalled = new Promise<never>((_, no) =>
+      watchdog.signal.addEventListener(
+        "abort",
+        () => {
+          // Release the file's access handle so the retry can open it.
+          sink.worker.terminate();
+          this.recovering = true;
+          no(watchdog.signal.reason);
+        },
+        { once: true },
+      ),
+    );
+    arm();
+    try {
+      await Promise.race([sink.close(), stalled]);
+      const file = await Promise.race([
+        fileHandle(t.id).then((h) => h.getFile()),
+        stalled,
+      ]);
+      return await checksum(file, { signal: watchdog.signal, onProgress: arm });
+    } finally {
+      clearTimeout(timer);
     }
   }
   async send(file: File) {
@@ -574,7 +618,8 @@ export class Remote {
         c.send(data.slice(n, n + frame));
       }
     } catch (e) {
-      this.error(describe(e));
+      // A channel that closed mid-block reconnects and resumes by itself, so its send error is not news.
+      if (c.readyState === "open") this.error(describe(e));
       this.reset();
       this.schedule();
     } finally {
