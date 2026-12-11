@@ -1,0 +1,70 @@
+services:
+  web:
+    build: .
+    environment:
+      VIMALSHARE_MODE: remote
+      PORT: 4243
+      PUBLIC_ORIGIN: https://${DROP_DOMAIN:?Set DROP_DOMAIN}
+      REDIS_URL: redis://redis:6379
+      STUN_URL: stun:${TURN_HOST:?Set TURN_HOST}:3478
+      TURN_URLS: turn:${TURN_HOST}:3478?transport=udp,turn:${TURN_HOST}:3478?transport=tcp
+      TURN_SECRET: ${TURN_SECRET:?Set a random TURN_SECRET}
+      TRUST_PROXY: 1
+      FORCE_RELAY: ${FORCE_RELAY:-0}
+      ROOM_CREATE_LIMIT: ${ROOM_CREATE_LIMIT:-30}
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--save","","--appendonly","no"]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 8
+    restart: unless-stopped
+  edge:
+    image: caddy:2-alpine
+    ports: ["80:80","443:443"]
+    environment:
+      DROP_DOMAIN: ${DROP_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+    depends_on: [web]
+    restart: unless-stopped
+  turn:
+    image: coturn/coturn:4.6.3
+    network_mode: host
+    command:
+      - -n
+      - --realm=${TURN_HOST}
+      - --external-ip=${TURN_EXTERNAL_IP:?Set TURN_EXTERNAL_IP}
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --fingerprint
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --min-port=49160
+      - --max-port=49459
+      - --user-quota=4
+      - --total-quota=240
+      - --max-bps=12500000
+      - --bps-capacity=125000000
+    restart: unless-stopped
+volumes:
+  tls:

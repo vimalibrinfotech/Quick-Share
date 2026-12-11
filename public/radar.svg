@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320" fill="none" aria-hidden="true">
+  <defs>
+    <pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".8" fill="#6559B5" opacity=".31"/>
+    </pattern>
+    <radialGradient id="wash">
+      <stop stop-color="#BFB4FF" stop-opacity=".29"/>
+      <stop offset=".78" stop-color="#BAB1F8" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#B6ACF4" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#dots)" d="M0 0h640v320H0z"/>
+  <ellipse cx="320" cy="160" rx="300" ry="235" fill="url(#wash)"/>
+  <g stroke="#8172DE" stroke-width="1">
+    <circle cx="320" cy="160" r="107" opacity=".42"/>
+    <circle cx="320" cy="160" r="135" opacity=".35"/>
+    <circle cx="320" cy="160" r="165" opacity=".24"/>
+    <circle cx="320" cy="160" r="197" opacity=".18"/>
+    <circle cx="320" cy="160" r="231" opacity=".13"/>
+  </g>
+  <g stroke="#7967DD" stroke-linecap="round" opacity=".55">
+    <path d="M104 78h8m-4-4v8m420 145h8m-4-4v8"/>
+    <path d="M55 212h5m-2.5-2.5v5m444-159h5m-2.5-2.5v5"/>
+  </g>
+  <g fill="#9683EC">
+    <circle cx="179" cy="74" r="3"/><circle cx="449" cy="200" r="3"/>
+    <circle cx="99" cy="227" r="2"/><circle cx="507" cy="98" r="2"/>
+  </g>
+</svg>

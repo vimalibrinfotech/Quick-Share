@@ -1,0 +1,292 @@
+import { io, type Socket } from "socket.io-client";
+import {
+  checksum,
+  request,
+  describe,
+  type Snapshot,
+  type Transfer,
+} from "./client";
+
+type Source = { file: File; digest?: string; hashing?: AbortController };
+
+export class Nearby {
+  socket: Socket;
+  state?: Snapshot;
+  sources = new Map<string, Source>();
+  private reachable = false;
+  private poll: ReturnType<typeof setInterval>;
+  private running = false;
+  private closed = false;
+  private retry?: ReturnType<typeof setTimeout>;
+  private batchSize: number;
+  private delay = 300;
+  private fetching?: Promise<void>;
+  private snapshotAt = 0;
+  private sending?: { id: string; controller: AbortController; since: number };
+  private onOffline = () => {
+    this.reachable = false;
+    this.connection(false);
+    this.sending?.controller.abort();
+  };
+  private reconnect = () => {
+    if (this.closed) return;
+    if (this.sending && Date.now() - this.sending.since > 10_000)
+      this.sending.controller.abort();
+    void this.refresh().catch(() => {});
+  };
+  private onVisible = () => {
+    if (document.visibilityState === "visible") this.reconnect();
+  };
+  constructor(
+    private token: string,
+    private chunk: number,
+    private maxChunk: number,
+    private update: (s: Snapshot) => void,
+    private notice: (s: string) => void,
+    private connection: (v: boolean) => void,
+    paired: () => void,
+  ) {
+    this.batchSize = chunk;
+    this.socket = io({
+      auth: { token },
+      transports: ["websocket"],
+      autoConnect: false,
+    });
+    this.socket.on("connect", () => {
+      connection(true);
+      void this.refresh().catch((e) => notice(describe(e)));
+    });
+    this.socket.on("connect_error", () => connection(false));
+    this.socket.on("disconnect", () => connection(false));
+    this.socket.on(
+      "devices",
+      () => void this.refresh().catch((e) => notice(describe(e))),
+    );
+    this.socket.on("paired", paired);
+    this.socket.on("transfer", (t: Transfer) => this.merge(t));
+    this.socket.connect();
+    window.addEventListener("online", this.reconnect);
+    window.addEventListener("pageshow", this.reconnect);
+    window.addEventListener("offline", this.onOffline);
+    document.addEventListener("visibilitychange", this.onVisible);
+    this.poll = setInterval(() => {
+      const active = this.state?.transfers.some((t) => t.state === "active");
+      if (!this.socket.connected || !this.reachable || (active && Date.now() - this.snapshotAt > 12_000))
+        void this.refresh().catch(() => this.connection(false));
+    }, 2500);
+  }
+  refresh(): Promise<void> {
+    if (!this.fetching)
+      this.fetching = request<Snapshot>("/api/state", this.token, undefined, {
+        signal: AbortSignal.timeout(8000),
+      })
+        .then((s) => {
+          if (!this.closed) {
+            this.reachable = true;
+            this.snapshotAt = Date.now();
+            this.connection(true);
+            const merged = new Map(s.transfers.map((t) => [t.id, t]));
+            for (const t of this.state?.transfers || []) {
+              const other = merged.get(t.id);
+              if (other && (t.revision || 0) > (other.revision || 0))
+                merged.set(t.id, t);
+            }
+            s.transfers = [...merged.values()].sort(
+              (a, b) => b.created - a.created,
+            );
+            this.state = s;
+            for (const t of s.transfers) this.removeFinishedSource(t);
+            this.update(s);
+            void this.pump();
+          }
+        })
+        .catch((e) => {
+          this.reachable = false;
+          this.connection(false);
+          throw e;
+        })
+        .finally(() => {
+          this.fetching = undefined;
+        });
+    return this.fetching;
+  }
+  private merge(t: Transfer) {
+    if (!this.state || this.closed) return;
+    const previous = this.state.transfers.find((item) => item.id === t.id);
+    if (previous && (previous.revision || 0) > (t.revision || 0)) return;
+    this.removeFinishedSource(t);
+    this.state = {
+      ...this.state,
+      transfers: [t, ...this.state.transfers.filter((x) => x.id !== t.id)].sort(
+        (a, b) => b.created - a.created,
+      ),
+    };
+    this.update(this.state);
+    void this.pump();
+  }
+  private removeFinishedSource(t: Transfer) {
+    if (this.sending?.id === t.id && (t.state === "paused" || t.state === "cancelled"))
+      this.sending.controller.abort();
+    if (["offered", "active", "paused"].includes(t.state)) return;
+    this.sources.get(t.id)?.hashing?.abort();
+    this.sources.delete(t.id);
+  }
+  async send(file: File, recipient: string) {
+    const t = await request<Transfer>("/api/files", this.token, {
+      recipient,
+      name: file.name,
+      size: file.size,
+      type: file.type,
+      expected: null,
+    });
+    this.sources.set(t.id, { file });
+    this.merge(t);
+    void this.pump();
+  }
+  async reselect(t: Transfer, file: File) {
+    if (file.size !== t.size)
+      throw Error("Choose the same original file to resume.");
+    const digest = t.expected ? await checksum(file) : undefined;
+    if (t.expected && digest !== t.expected)
+      throw Error("Choose the same original file to resume.");
+    this.sources.set(t.id, { file, digest });
+    await this.refresh();
+    void this.pump();
+  }
+  async action(t: Transfer, action: string) {
+    const path = "/api/files/" + t.id + "/action";
+    for (let i = 0; ; i++) {
+      try {
+        this.merge(await request<Transfer>(path, this.token, { action }, {
+          signal: AbortSignal.timeout(12_000),
+        }));
+        return;
+      } catch (e) {
+        if ((e as { status?: number }).status !== 409 || i >= 8) {
+          void this.refresh().catch(() => {});
+          throw e;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+  }
+  async verify(t: Transfer, file: File, onProgress: (bytesRead: number) => void) {
+    if (file.size !== t.size)
+      throw Error("Select the downloaded file. Its size differs from the original.");
+    this.merge(
+      await request<Transfer>("/api/files/" + t.id + "/verify", this.token, {
+        sha256: await checksum(file, { onProgress }),
+      }),
+    );
+  }
+  private hashSource(t: Transfer, source: Source) {
+    if (source.digest || source.hashing) return;
+    const hashing = new AbortController();
+    source.hashing = hashing;
+    void checksum(source.file, { signal: hashing.signal })
+      .then((digest) => {
+        source.digest = digest;
+        void this.pump();
+      })
+      .catch((e) => {
+        if (hashing.signal.aborted) return;
+        this.sources.delete(t.id);
+        if (this.state) this.update({ ...this.state });
+        this.notice(describe(e));
+      });
+  }
+  private async uploadRequest<T>(id: string, url: string, body: unknown, options: RequestInit, timeout: number) {
+    const controller = new AbortController();
+    this.sending = { id, controller, since: Date.now() };
+    const deadline = setTimeout(() => controller.abort(), timeout);
+    try {
+      return await request<T>(url, this.token, body, { ...options, signal: controller.signal });
+    } finally {
+      clearTimeout(deadline);
+      this.sending = undefined;
+    }
+  }
+  private async pump() {
+    if (this.running || this.closed || !this.state || !this.reachable) return;
+    this.running = true;
+    try {
+      while (!this.closed && this.reachable) {
+        const t = this.state.transfers.find(
+          (x) =>
+            x.sender === this.state?.device &&
+            x.state === "active" &&
+            this.sources.has(x.id),
+        );
+        if (!t) break;
+        const path = "/api/files/" + t.id;
+        const source = this.sources.get(t.id)!;
+        this.hashSource(t, source);
+        if (t.offset === t.size) {
+          if (!source.digest) break;
+          this.merge(
+            await this.uploadRequest<Transfer>(t.id, path + "/finish", {
+              sha256: source.digest,
+            }, {}, 900_000),
+          );
+          continue;
+        }
+        const started = performance.now();
+        const data = source.file.slice(t.offset, t.offset + this.batchSize);
+        const ack = await this.uploadRequest<{ offset: number }>(
+          t.id,
+          path + "/chunk?offset=" + t.offset,
+          undefined,
+          {
+            method: "PUT",
+            headers: {
+              "content-type": "application/octet-stream",
+              ...(source.digest && !t.expected ? { "x-vimalshare-sha256": source.digest } : {}),
+            },
+            body: data,
+          },
+          90_000,
+        );
+        const latest = this.state.transfers.find((x) => x.id === t.id);
+        if (latest && latest.offset < ack.offset)
+          this.merge({ ...latest, offset: ack.offset });
+        const elapsed = performance.now() - started;
+        // Aim for roughly one to two seconds between durable checkpoints.
+        if (elapsed < 1000 && data.size === this.batchSize)
+          this.batchSize = Math.min(this.maxChunk, this.batchSize * 2);
+        else if (elapsed > 2400)
+          this.batchSize = Math.max(this.chunk, Math.floor(this.batchSize / 2));
+        this.delay = 300;
+      }
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      if (this.closed) return;
+      if (status && status !== 409) this.notice(describe(e));
+      if (!status) {
+        this.batchSize = this.chunk;
+        this.reachable = false;
+        this.connection(false);
+      }
+      if (!this.closed) {
+        clearTimeout(this.retry);
+        this.retry = setTimeout(() => {
+          void this.refresh().catch(() => {});
+        }, this.delay);
+        this.delay = Math.min(8000, this.delay * 2);
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+  dispose() {
+    this.closed = true;
+    clearInterval(this.poll);
+    clearTimeout(this.retry);
+    window.removeEventListener("online", this.reconnect);
+    window.removeEventListener("pageshow", this.reconnect);
+    window.removeEventListener("offline", this.onOffline);
+    document.removeEventListener("visibilitychange", this.onVisible);
+    this.sending?.controller.abort();
+    for (const source of this.sources.values()) source.hashing?.abort();
+    this.socket.disconnect();
+  }
+}

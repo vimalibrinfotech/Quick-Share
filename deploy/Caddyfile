@@ -1,0 +1,5 @@
+{$DROP_DOMAIN} {
+    reverse_proxy web:4243 {
+        header_up X-Real-IP {remote_host}
+    }
+}

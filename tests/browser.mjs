@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { createServer } from "node:net";
+import { chromium } from "playwright";
+import { harness } from "./harness.mjs";
+import { startRemote } from "../server/remote.mjs";
+
+async function freePort() {
+  const s = createServer();
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const p = s.address().port;
+  await new Promise((r) => s.close(r));
+  return p;
+}
+const browser = await chromium.launch(
+  process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {},
+);
+const contexts = [];
+async function page() {
+  const c = await browser.newContext({ acceptDownloads: true });
+  contexts.push(c);
+  await c.addInitScript(() =>
+    Object.defineProperty(window, "showSaveFilePicker", { value: undefined }),
+  );
+  return c.newPage();
+}
+async function select(p, name, bytes) {
+  await p
+    .getByLabel("Choose files to send")
+    .setInputFiles({
+      name,
+      mimeType: "application/octet-stream",
+      buffer: bytes,
+    });
+  await p.getByRole("button", { name: "Send files", exact: true }).click();
+}
+async function accept(p, name) {
+  const row = p.locator("article").filter({ hasText: name });
+  await row.getByRole("button", { name: "Accept", exact: true }).click();
+  return row;
+}
+const bytes = Buffer.alloc(Number(process.env.BROWSER_BYTES || 1048576), 0xab);
+let local, publicService;
+try {
+  if (!process.env.PUBLIC_TEST_ORIGIN) {
+    local = await harness();
+    const host = await page(),
+      guest = await page();
+    await host.goto(local.hostUrl);
+    await host.getByAltText("Single-use pairing QR code").waitFor();
+    const invite = await local.call("/api/invite", local.hostToken, {});
+    await guest.goto(invite.body.url);
+    const outgoing = [
+      { name: "phone.bin", mimeType: "application/octet-stream", buffer: bytes },
+      { name: "caption.txt", mimeType: "text/plain", buffer: Buffer.from("Sent with phone.bin") },
+    ];
+    await guest.getByLabel("Choose files to send").setInputFiles(outgoing);
+    await guest.getByRole("button", { name: "Send files", exact: true }).click();
+    for (const file of outgoing) await accept(host, file.name);
+    for (const file of outgoing) {
+      const row = host.locator("article").filter({ hasText: file.name });
+      await row.getByText("Verified", { exact: true }).waitFor();
+      assert.deepEqual(await readFile(path.join(local.destination, file.name)), file.buffer);
+    }
+    await select(host, "laptop.bin", bytes);
+    const row = await accept(guest, "laptop.bin");
+    const download = guest.waitForEvent("download");
+    await row.getByRole("button", { name: "Save file" }).click();
+    const disk = await (await download).path();
+    assert.deepEqual(await readFile(disk), bytes);
+    const verificationPicker = row.locator("input[type=file]");
+    await verificationPicker.setInputFiles({ name: "other.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(0) });
+    const mismatch = row.getByRole("alert");
+    await mismatch.waitFor();
+    assert.match(await mismatch.textContent(), /size differs/);
+    const allowVerification = Promise.withResolvers();
+    await guest.route("**/api/files/*/verify", async (route) => {
+      await allowVerification.promise;
+      await route.continue();
+    });
+    try {
+      await verificationPicker.setInputFiles(disk);
+      await row.getByRole("progressbar", { name: "Saved file verification progress" }).waitFor();
+      await row.getByText("100% · Comparing checksum…", { exact: true }).waitFor();
+    } finally {
+      allowVerification.resolve();
+    }
+    await row.getByText("Verified", { exact: true }).waitFor();
+    console.log("Nearby browser transfer verified in both directions.");
+  }
+  const port = process.env.PUBLIC_TEST_ORIGIN ? 0 : await freePort();
+  const origin = process.env.PUBLIC_TEST_ORIGIN || "http://127.0.0.1:" + port;
+  if (!process.env.PUBLIC_TEST_ORIGIN)
+    publicService = await startRemote({
+      test: true,
+      origin,
+      bind: "127.0.0.1",
+      port,
+    });
+  const pairs = Number(process.env.BROWSER_PAIRS || 1),
+    start = Date.now();
+  async function exercise(i) {
+    const a = await page(),
+      b = await page();
+    await a.goto(origin);
+    await a.getByRole("button", { name: "Create link" }).click();
+    await a.getByAltText("Single-use pairing QR code").waitFor();
+    const url = await a.evaluate(
+      () => JSON.parse(sessionStorage.getItem("vimalshare-room")).url,
+    );
+    await b.goto(url);
+    await a
+      .getByText("Peer connected", { exact: true })
+      .first()
+      .waitFor({ timeout: 45000 });
+    for (const [sender, receiver, direction] of [
+      [a, b, "out"],
+      [b, a, "back"],
+    ]) {
+      const name = "remote-" + i + "-" + direction + ".bin";
+      await select(sender, name, bytes);
+      const row = await accept(receiver, name);
+      await row
+        .getByText("Verified", { exact: true })
+        .waitFor({ timeout: 120000 });
+      const download = receiver.waitForEvent("download");
+      await row.getByRole("button", { name: "Save file" }).click();
+      const file = await (await download).path();
+      assert.deepEqual(await readFile(file), bytes);
+    }
+  }
+  await Promise.all(Array.from({ length: pairs }, (_, i) => exercise(i)));
+  console.log(
+    JSON.stringify({
+      verifiedRtcPairs: pairs,
+      bytesEachDirection: bytes.length,
+      elapsedSeconds: (Date.now() - start) / 1000,
+    }),
+  );
+} finally {
+  await Promise.all(contexts.map((c) => c.close()));
+  await browser.close();
+  await local?.cleanup();
+  await publicService?.close();
+}

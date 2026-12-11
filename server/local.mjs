@@ -1,0 +1,337 @@
+import { Server } from "socket.io";
+import path from "node:path";
+import os from "node:os";
+import { Inbox } from "./inbox.mjs";
+import { createWebServer, listen } from "./http.mjs";
+import {
+  id,
+  secret,
+  hash,
+  json,
+  jsonBody,
+  qrSvg,
+  interfaces,
+  limit,
+  fail,
+  DAY,
+  GiB,
+  saveJSON,
+  readJSON,
+} from "./util.mjs";
+
+export async function startLocal(options = {}) {
+  const data = options.data || path.join(os.homedir(), ".vimalshare");
+  const deviceFile = path.join(data, "devices.json"),
+    settingsFile = path.join(data, "settings.json");
+  const settings = readJSON(settingsFile, {});
+  const hostToken = secret(),
+    group = id(),
+    devices = readJSON(deviceFile, {}),
+    live = new Map(),
+    seen = new Map();
+  const maxChunkSize = 16 * 1024 ** 2;
+  const hostName = options.name || os.hostname(),
+    chunkSize = limit(options.chunkSize, 262144, 16384, maxChunkSize);
+  const maxSize = limit(options.maxSize, 20 * GiB, 1, 20 * GiB);
+  const adapters = () => options.adapters ?? interfaces();
+  const chooseAddress = () =>
+    adapters().find((a) => a.address === settings.address)?.address ||
+    adapters()[0]?.address;
+  const inbox = new Inbox(
+    path.join(data, "transfers"),
+    options.destination ||
+      settings.destination ||
+      path.join(os.homedir(), "Downloads", "VimalShare"),
+    maxSize,
+    maxChunkSize,
+    (t) => {
+      for (const device of [t.sender, t.recipient])
+        io.to(device).emit("transfer", inbox.view(t));
+    },
+  );
+  let invite = null,
+    port;
+  const recent = new Map(),
+    tickets = new Map();
+  function allow(req) {
+    const host = req.headers.host;
+    const address = req.socket.localAddress?.replace("::ffff:", "");
+    const allowed = [
+      "127.0.0.1",
+      "localhost",
+      ...adapters().map((a) => a.address),
+    ];
+    const peer = req.socket.remoteAddress?.replace("::ffff:", "") || "";
+    const localPeer =
+      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(
+        peer,
+      ) || peer === "::1";
+    return (
+      localPeer &&
+      allowed.includes(address) &&
+      allowed.some((a) => host === a + ":" + port) &&
+      (!req.headers.origin || req.headers.origin === "http://" + host)
+    );
+  }
+  function who(req, token) {
+    if (
+      token === hostToken &&
+      ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
+        req.socket.remoteAddress,
+      ) &&
+      /^(localhost|127\.0\.0\.1):/.test(req.headers.host)
+    )
+      return "host";
+    if (typeof token === "string" && token.length === 43) {
+      const device = devices[hash(token)];
+      if (device && device.until > Date.now()) {
+        if (device.until < Date.now() + DAY - 3600000) {
+          device.until = Date.now() + DAY;
+          saveJSON(deviceFile, devices);
+        }
+        seen.set(device.id, Date.now());
+        return device.id;
+      }
+    }
+    fail(401, "Session expired. Scan a fresh QR code.");
+  }
+  function deviceList() {
+    return [
+      { id: "host", name: hostName, online: true },
+      ...Object.values(devices)
+        .filter((d) => d.until > Date.now())
+        .map((d) => ({
+          id: d.id,
+          name: d.name,
+          online: live.has(d.id) || (seen.get(d.id) || 0) > Date.now() - 12000,
+        })),
+    ];
+  }
+  const web = createWebServer(
+    options.webRoot || path.resolve("out"),
+    allow,
+    async (req, res, url) => {
+      const p = url.pathname,
+        m = req.method;
+      if (p === "/api/config" && m === "GET")
+        return json(res, {
+          mode: "nearby",
+          remoteUrl: options.remoteUrl || "",
+          chunkSize,
+          maxChunkSize,
+          maxSize,
+        });
+      if (p === "/api/join" && m === "POST") {
+        const ip = req.socket.remoteAddress;
+        const bucket = recent.get(ip);
+        if (bucket?.until > Date.now() && bucket.count >= 20)
+          fail(429, "Too many attempts. Try again in a minute.");
+        const attempts =
+          bucket?.until > Date.now()
+            ? bucket
+            : { count: 0, until: Date.now() + 60000 };
+        attempts.count++;
+        recent.set(ip, attempts);
+        const body = await jsonBody(req);
+        if (
+          !invite ||
+          invite.until <= Date.now() ||
+          body.group !== group ||
+          typeof body.token !== "string" ||
+          hash(body.token) !== invite.digest
+        )
+          fail(403, "Invalid, used or expired invite. Ask for a new QR code.");
+        const name =
+          String(body.name || "Guest device")
+            .trim()
+            .slice(0, 48) || "Guest device";
+        const token = secret(),
+          device = id();
+        invite = null;
+        devices[hash(token)] = { id: device, name, until: Date.now() + DAY };
+        saveJSON(deviceFile, devices);
+        io.to("host").emit("paired");
+        return json(res, { token, device });
+      }
+      const download = /^\/api\/files\/([a-f0-9]{32})\/download$/.exec(p);
+      const bearer = req.headers.authorization?.replace(/^Bearer /, "");
+      const grant = download && tickets.get(download[1]);
+      const cookie = /\bqrfile=([A-Za-z0-9_-]{43})(?:;|$)/.exec(
+        req.headers.cookie || "",
+      )?.[1];
+      const device =
+        download &&
+        cookie &&
+        grant &&
+        grant.until > Date.now() &&
+        hash(cookie) === grant.digest
+          ? grant.device
+          : who(req, bearer);
+      if (p === "/api/state" && m === "GET") {
+        return json(res, {
+          device,
+          devices: deviceList(),
+          transfers: inbox.list(device),
+          ...(device === "host"
+            ? {
+                adapters: adapters(),
+                address: chooseAddress(),
+                destination: inbox.destination,
+                canPick: !!options.pickFolder,
+              }
+            : {}),
+        });
+      }
+      if (p === "/api/invite" && m === "POST" && device === "host") {
+        const body = await jsonBody(req);
+        const address = body.address || chooseAddress();
+        if (!adapters().some((a) => a.address === address))
+          fail(
+            409,
+            "Connect the laptop to a personal hotspot, then refresh the network list.",
+          );
+        settings.address = address;
+        saveJSON(settingsFile, settings);
+        const token = secret();
+        invite = { digest: hash(token), until: Date.now() + 600000 };
+        const link =
+          "http://" + address + ":" + port + "/#join=" + group + "." + token;
+        return json(res, { url: link, qr: qrSvg(link), expires: invite.until });
+      }
+      if (
+        p === "/api/folder" &&
+        m === "POST" &&
+        device === "host" &&
+        options.pickFolder
+      ) {
+        const folder = await options.pickFolder();
+        if (folder) {
+          inbox.destination = folder;
+          settings.destination = folder;
+          saveJSON(settingsFile, settings);
+        }
+        return json(res, { destination: inbox.destination });
+      }
+      if (p === "/api/files" && m === "POST") {
+        const body = await jsonBody(req);
+        if (!deviceList().some((d) => d.id === body.recipient))
+          fail(404, "Device is unavailable.");
+        return json(res, inbox.offer(device, body.recipient, body), 201);
+      }
+      const match =
+        /^\/api\/files\/([a-f0-9]{32})\/(chunk|finish|verify|action|download|ticket)$/.exec(
+          p,
+        );
+      if (!match) fail(404, "Unknown endpoint.");
+      const t = inbox.get(match[1], device),
+        op = match[2];
+      if (op === "ticket" && m === "POST") {
+        if (t.recipient !== device || t.state !== "ready")
+          fail(403, "Receiver access required.");
+        const ticket = secret(),
+          path = "/api/files/" + t.id + "/download";
+        tickets.set(t.id, {
+          device,
+          digest: hash(ticket),
+          until: Date.now() + DAY,
+        });
+        res.setHeader(
+          "set-cookie",
+          "qrfile=" +
+            ticket +
+            "; HttpOnly; SameSite=Strict; Path=" +
+            path +
+            "; Max-Age=86400",
+        );
+        return json(res, { path });
+      }
+      if (op === "chunk" && m === "PUT") {
+        if (req.headers["content-type"] !== "application/octet-stream")
+          fail(415, "Expected binary data.");
+        return json(
+          res,
+          await inbox.chunk(
+            t,
+            device,
+            Number(url.searchParams.get("offset") ?? NaN),
+            Number(req.headers["content-length"]),
+            req,
+            req.headers["x-vimalshare-sha256"],
+          ),
+        );
+      }
+      if (op === "download" && ["HEAD", "GET"].includes(m))
+        return inbox.download(t, device, req, res);
+      if (m !== "POST") fail(405, "Method unavailable.");
+      const body = await jsonBody(req);
+      if (op === "action")
+        return json(res, await inbox.action(t, device, body.action));
+      if (op === "finish")
+        return json(res, await inbox.finish(t, device, body.sha256));
+      if (op === "verify")
+        return json(res, await inbox.verify(t, device, body.sha256));
+      fail(404, "Unknown operation.");
+    },
+  );
+  const io = new Server(web, {
+    serveClient: false,
+    maxHttpBufferSize: 8192,
+    allowRequest: (req, cb) => cb(null, allow(req)),
+  });
+  io.use((socket, next) => {
+    try {
+      socket.data.device = who(socket.request, socket.handshake.auth.token);
+      next();
+    } catch {
+      next(Error("Pair again."));
+    }
+  });
+  io.on("connection", (s) => {
+    const d = s.data.device;
+    s.join(d);
+    live.set(d, (live.get(d) || 0) + 1);
+    io.emit("devices");
+    s.on("disconnect", () => {
+      const n = live.get(d) - 1;
+      if (n) live.set(d, n);
+      else live.delete(d);
+      io.emit("devices");
+    });
+  });
+  port =
+    options.listen === false
+      ? options.port || 4242
+      : await listen(web, options.port ?? 4242, options.bind || "0.0.0.0");
+  function prune() {
+    inbox.prune();
+    for (const [k, v] of tickets) if (v.until < Date.now()) tickets.delete(k);
+    for (const [k, v] of recent) if (v.until < Date.now()) recent.delete(k);
+    let devicesChanged = false;
+    for (const [k, v] of Object.entries(devices))
+      if (v.until < Date.now()) {
+        delete devices[k];
+        seen.delete(v.id);
+        devicesChanged = true;
+        io.in(v.id).disconnectSockets();
+      }
+    if (devicesChanged) saveJSON(deviceFile, devices);
+  }
+  const cleanup = setInterval(() => {
+    try {
+      prune();
+    } catch (error) {
+      console.error("Could not clean up expired transfers:", error.message);
+    }
+  }, 60000);
+  cleanup.unref();
+  return {
+    port,
+    web,
+    hostToken,
+    hostUrl: "http://127.0.0.1:" + port + "/#host=" + hostToken,
+    close: () => {
+      clearInterval(cleanup);
+      return new Promise((r) => io.close(r));
+    },
+  };
+}

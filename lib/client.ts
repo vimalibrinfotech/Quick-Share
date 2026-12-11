@@ -1,0 +1,128 @@
+export type Transfer = {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  sender: string;
+  recipient: string;
+  state: string;
+  offset: number;
+  created: number;
+  updated: number;
+  startedAt?: number;
+  completedAt?: number;
+  sha256: string | null;
+  expected: string | null;
+  revision?: number;
+  savedName?: string;
+};
+export type Device = { id: string; name: string; online: boolean };
+export type Snapshot = {
+  device: string;
+  devices: Device[];
+  transfers: Transfer[];
+  adapters?: { address: string; label: string }[];
+  address?: string;
+  destination?: string;
+  canPick?: boolean;
+};
+export type Config = {
+  mode: "nearby" | "remote";
+  remoteUrl?: string;
+  chunkSize: number;
+  maxChunkSize?: number;
+  maxSize: number;
+};
+export type Invite = { url: string; qr: string; expires: number };
+export async function request<T>(
+  path: string,
+  token = "",
+  body?: unknown,
+  options: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (token) headers.set("Authorization", "Bearer " + token);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  const r = await fetch(path, {
+    cache: "no-store",
+    ...options,
+    method: options.method || (body !== undefined ? "POST" : "GET"),
+    headers,
+    body: body === undefined ? options.body : JSON.stringify(body),
+  });
+  const result = await r.json();
+  if (!r.ok)
+    throw Object.assign(new Error(result.error || "Request failed."), {
+      status: r.status,
+    });
+  return result;
+}
+type ChecksumOptions = {
+  signal?: AbortSignal;
+  onProgress?: (bytesRead: number) => void;
+};
+export function checksum(
+  file: File,
+  { signal, onProgress }: ChecksumOptions = {},
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const w = new Worker("/digest.js", { type: "module" });
+    function stop() {
+      signal?.removeEventListener("abort", abort);
+      w.terminate();
+    }
+    function abort() {
+      stop();
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+    w.onmessage = ({ data }) => {
+      if (typeof data.bytesRead === "number") {
+        onProgress?.(data.bytesRead);
+        return;
+      }
+      stop();
+      data.error ? reject(Error(data.error)) : resolve(data.digest);
+    };
+    w.onerror = () => {
+      stop();
+      reject(Error("Unable to verify file."));
+    };
+    try {
+      w.postMessage(onProgress ? { file } : file);
+    } catch (error) {
+      stop();
+      reject(error);
+    }
+  });
+}
+export function size(n: number) {
+  if (n < 1000) return n + " B";
+  const labels = ["KB", "MB", "GB", "TB"];
+  let i = 0;
+  let v = n / 1000;
+  while (v >= 1000 && i < labels.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return (
+    new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(v) +
+    " " +
+    labels[i]
+  );
+}
+export const describe = (e: unknown) =>
+  e instanceof Error ? e.message : String(e);
+export function deviceName() {
+  const ua = navigator.userAgent;
+  return /Android/i.test(ua)
+    ? "Android phone"
+    : /iPhone|iPad/i.test(ua)
+      ? "iOS device"
+      : /Windows/i.test(ua)
+        ? "Windows laptop"
+        : /Mac/i.test(ua)
+          ? "Mac"
+          : "Browser device";
+}

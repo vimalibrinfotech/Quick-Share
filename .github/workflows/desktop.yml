@@ -1,0 +1,28 @@
+name: Desktop packages
+on: [workflow_dispatch]
+jobs:
+  package:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+      - if: runner.os == 'Linux'
+        run: npm run test:browser
+      - run: node scripts/package-desktop.mjs --electron
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VimalShare-${{ matrix.os }}
+          path: |
+            release/*.exe
+            release/*.AppImage

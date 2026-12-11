@@ -1,0 +1,58 @@
+const { app, dialog, Menu, Tray, nativeImage, shell } = require("electron");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+let service, tray;
+const base = app.getAppPath();
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on("second-instance", () => {
+    if (service) void shell.openExternal(service.hostUrl);
+  });
+  app.on("window-all-closed", () => {});
+  app
+    .whenReady()
+    .then(async () => {
+      const { startLocal } = await import(
+        pathToFileURL(path.join(base, "server/local.mjs")).href
+      );
+      service = await startLocal({
+        webRoot: path.join(base, "out"),
+        port: Number(process.env.PORT || 4242),
+        data: process.env.VIMALSHARE_DATA,
+        destination: process.env.VIMALSHARE_DOWNLOADS,
+        name: process.env.VIMALSHARE_NAME,
+        chunkSize: process.env.CHUNK_BYTES,
+        remoteUrl: process.env.PUBLIC_ORIGIN,
+        pickFolder: async () => {
+          const result = await dialog.showOpenDialog({
+            properties: ["openDirectory", "createDirectory"],
+          });
+          return result.canceled ? null : result.filePaths[0];
+        },
+      });
+      tray = new Tray(
+        nativeImage
+          .createFromPath(path.join(base, "icon.png"))
+          .resize({ width: 24, height: 24 }),
+      );
+      tray.setToolTip("VimalShare");
+      tray.setContextMenu(
+        Menu.buildFromTemplate([
+          {
+            label: "Open VimalShare",
+            click: () => shell.openExternal(service.hostUrl),
+          },
+          { label: "Quit", role: "quit" },
+        ]),
+      );
+      tray.on("click", () => shell.openExternal(service.hostUrl));
+      await shell.openExternal(service.hostUrl);
+    })
+    .catch((e) => {
+      dialog.showErrorBox("VimalShare could not start", e.message);
+      app.quit();
+    });
+  app.on("will-quit", () => {
+    void service?.close();
+  });
+}

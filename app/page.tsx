@@ -1,0 +1,778 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowLeftRight,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Copy,
+  FolderOpen,
+  History,
+  Laptop,
+  Link2,
+  Monitor,
+  Moon,
+  Plus,
+  QrCode,
+  Radio,
+  RefreshCw,
+  ScanLine,
+  Send,
+  Settings,
+  ShieldCheck,
+  Smartphone,
+  Sun,
+  Upload,
+  Wifi,
+  X,
+} from "lucide-react";
+import {
+  request,
+  describe,
+  size,
+  type Config,
+  type Snapshot,
+  type Transfer,
+  type Invite,
+} from "../lib/client";
+import { boot, type Room } from "../lib/boot";
+import { Nearby } from "../lib/nearby";
+import { Remote } from "../lib/remote";
+import { Scanner } from "./scanner";
+import TransferRow, { type Verification } from "./transfer-row";
+
+export default function Page() {
+  const [cfg, setCfg] = useState<Config>(),
+    [token, setToken] = useState(""),
+    [room, setRoom] = useState<Room>();
+  const [snap, setSnap] = useState<Snapshot>(),
+    [items, setItems] = useState<Transfer[]>([]),
+    [online, setOnline] = useState(false),
+    [route, setRoute] = useState("Internet");
+  const [invite, setInvite] = useState<Invite>(),
+    [address, setAddress] = useState(""),
+    [recipient, setRecipient] = useState("");
+  const [tab, setTab] = useState("Workspace"),
+    [error, setError] = useState(""),
+    [note, setNote] = useState(""),
+    [working, setWorking] = useState("");
+  const [files, setFiles] = useState<File[]>([]),
+    [drag, setDrag] = useState(false),
+    [dark, setDark] = useState(false),
+    [scan, setScan] = useState(false),
+    [clock, setClock] = useState(Date.now());
+  const [verifications, setVerifications] = useState<Record<string, Verification>>({});
+  const checking = useRef(new Set<string>());
+  const local = useRef<Nearby | null>(null),
+    remote = useRef<Remote | null>(null),
+    pick = useRef<HTMLInputElement>(null),
+    fresh = useRef(false),
+    busy = useRef(false);
+  const isRemote = cfg?.mode === "remote",
+    me = isRemote ? room?.role : snap?.device,
+    host = me === "host";
+  const peers = snap?.devices.filter((x) => x.id !== me) || [],
+    target = recipient || peers.find((x) => x.online)?.id || peers[0]?.id || "";
+  const list = isRemote ? items : snap?.transfers || [];
+  const run = async (fn: () => Promise<unknown>) => {
+    try {
+      setError("");
+      await fn();
+    } catch (e) {
+      setError(describe(e));
+    }
+  };
+  async function newQr(ip?: string) {
+    setInvite(
+      await request<Invite>("/api/invite", token, { address: ip || undefined }),
+    );
+  }
+  useEffect(() => {
+    let alive = true;
+    const pref = localStorage.getItem("vimalshare-theme");
+    setDark(
+      pref
+        ? pref === "dark"
+        : matchMedia("(prefers-color-scheme: dark)").matches,
+    );
+    void boot()
+      .then((b) => {
+        if (alive) {
+          setCfg(b.cfg);
+          setToken(b.token);
+          setRoom(b.room);
+          if (b.error) setError(b.error);
+        }
+      })
+      .catch((e) => setError(describe(e)));
+    const timer = setInterval(() => setClock(Date.now()), 5000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  }, [dark]);
+  useEffect(() => {
+    if (!cfg || cfg.mode !== "nearby" || !token) return;
+    const client = new Nearby(
+      token,
+      cfg.chunkSize,
+      cfg.maxChunkSize ?? Math.min(4194304, cfg.chunkSize * 8),
+      setSnap,
+      setError,
+      setOnline,
+      () => setInvite(undefined),
+    );
+    local.current = client;
+    void client.refresh().catch((e) => setError(describe(e)));
+    return () => {
+      client.dispose();
+      local.current = null;
+    };
+  }, [cfg, token]);
+  useEffect(() => {
+    if (host && snap?.address && !fresh.current) {
+      fresh.current = true;
+      setAddress(snap.address);
+      void run(() => newQr(snap.address));
+    }
+  }, [host, snap?.address]);
+  useEffect(() => {
+    if (!room || !isRemote) return;
+    const client = new Remote(
+      room,
+      (t, on, path) => {
+        setItems(t);
+        setOnline(on);
+        setRoute(path);
+      },
+      setError,
+    );
+    remote.current = client;
+    if (room.url && room.qr && room.expires)
+      setInvite({ url: room.url, qr: room.qr, expires: room.expires });
+    return () => {
+      client.dispose();
+      remote.current = null;
+    };
+  }, [room, isRemote]);
+  async function createRoom() {
+    const r = await request<Room>("/api/rooms", "", {});
+    sessionStorage.setItem("vimalshare-room", JSON.stringify(r));
+    setRoom(r);
+  }
+  async function endRoom() {
+    remote.current?.dispose();
+    await remote.current?.clear();
+    sessionStorage.removeItem("vimalshare-room");
+    setRoom(undefined);
+    setItems([]);
+    setInvite(undefined);
+    setOnline(false);
+  }
+  function select(fs: FileList | null) {
+    if (!fs) return;
+    const chosen = Array.from(fs);
+    if (chosen.some((f) => f.size > (cfg?.maxSize || 20 * 1024 ** 3))) {
+      setError("A file exceeds the size limit.");
+      return;
+    }
+    setFiles((prev) => [...prev, ...chosen]);
+  }
+  async function send() {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      for (const file of files) {
+        setWorking(isRemote ? "Checking " + file.name : "Sending request…");
+        if (isRemote) await remote.current!.send(file);
+        else await local.current!.send(file, target);
+        setFiles((prev) => prev.filter((f) => f !== file));
+      }
+      setNote("Request sent. Waiting for receiver approval.");
+    } finally {
+      busy.current = false;
+      setWorking("");
+    }
+  }
+  async function copy() {
+    if (!invite) return;
+    try {
+      await navigator.clipboard.writeText(invite.url);
+      setNote("Private invite copied.");
+    } catch {
+      window.prompt("Copy this private invite", invite.url);
+    }
+  }
+  async function chooseTransferFile(t: Transfer, file: File) {
+    if (t.sender === me) {
+      if (isRemote) await remote.current!.reselect(t, file);
+      else await local.current!.reselect(t, file);
+      return;
+    }
+    const client = local.current;
+    if (!client || checking.current.has(t.id)) return;
+    checking.current.add(t.id);
+    const update = (verification: Verification) =>
+      setVerifications((current) => ({ ...current, [t.id]: verification }));
+    update({ bytes: 0 });
+    try {
+      await client.verify(t, file, (bytes) => update({ bytes }));
+      setVerifications((current) => {
+        const next = { ...current };
+        delete next[t.id];
+        return next;
+      });
+    } catch (error) {
+      update({ error: describe(error) });
+    } finally {
+      checking.current.delete(t.id);
+    }
+  }
+  const activeInvite =
+    invite && invite.expires > clock && (!isRemote || !online);
+  const transfers = (
+    <section className="history">
+      <div className="section-head">
+        <div>
+          <h2>Transfers</h2>
+          <p className="subtitle">Requests and recent files on this device.</p>
+        </div>
+        <span className="pill">
+          {list.length} {list.length === 1 ? "file" : "files"}
+        </span>
+      </div>
+      {list.length ? (
+        list.map((t) => (
+          <TransferRow
+            key={t.id}
+            t={t}
+            me={me || ""}
+            remote={!!isRemote}
+            connected={online}
+            source={
+              (isRemote ? remote.current : local.current)?.sources.has(t.id) ||
+              false
+            }
+            action={(op) => (isRemote ? remote.current! : local.current!).action(t, op)}
+            verification={verifications[t.id]}
+            choose={(file) => chooseTransferFile(t, file)}
+            save={() =>
+              void run(async () => {
+                if (isRemote) await remote.current!.save(t);
+                else {
+                  const { path } = await request<{ path: string }>(
+                    "/api/files/" + t.id + "/ticket",
+                    token,
+                    {},
+                  );
+                  const a = document.createElement("a");
+                  a.href = path;
+                  a.download = t.name;
+                  a.click();
+                }
+              })
+            }
+          />
+        ))
+      ) : (
+        <div className="empty-state">
+          <ArrowLeftRight />
+          <div>
+            <strong>No transfers yet</strong>
+            <p>Files you send and receive will appear here.</p>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <a className="brand" href="/" aria-label="VimalShare home">
+          <span className="brand-mark">
+            <ScanLine />
+          </span>
+          VimalShare
+        </a>
+        <nav aria-label="Main navigation">
+          {[
+            { label: "Workspace", icon: Radio },
+            { label: "Transfers", icon: History },
+            { label: "Devices", icon: Laptop },
+            { label: "Settings", icon: Settings },
+          ].map(({ label, icon: Icon }) => (
+            <button
+              key={label}
+              className={"nav-item " + (tab === label ? "active" : "")}
+              onClick={() => setTab(label)}
+              aria-current={tab === label ? "page" : undefined}
+            >
+              <Icon />
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="profile">
+          <Monitor />
+          <div>
+            <strong>
+              {host ? "Host laptop" : isRemote ? "Web client" : "This device"}
+            </strong>
+            <small>{isRemote ? "Internet sharing" : "Nearby sharing"}</small>
+          </div>
+        </div>
+      </aside>
+      <main className="main">
+        <header className="topbar">
+          <span className="row">
+            <Radio size={16} />
+            VimalShare <ChevronRight size={14} />
+            {tab}
+          </span>
+          <div className="row">
+            <span className={"pill " + (online ? "good" : "")}>
+              ●{" "}
+              {online
+                ? isRemote
+                  ? "Peer connected"
+                  : host ? "Host ready" : "Connected to host"
+                : cfg
+                  ? "Standby"
+                  : "Starting"}
+            </span>
+            <button
+              className="icon-button"
+              aria-label="Toggle theme"
+              onClick={() => {
+                setDark(!dark);
+                localStorage.setItem("vimalshare-theme", dark ? "light" : "dark");
+              }}
+            >
+              {dark ? <Sun /> : <Moon />}
+            </button>
+          </div>
+        </header>
+        <div className="content stack">
+          <header className="intro">
+            <h1>
+              {tab === "Workspace"
+                ? isRemote
+                  ? "Send by link"
+                  : "Nearby sharing"
+                : tab}
+            </h1>
+            <p>
+              {tab === "Workspace"
+                ? isRemote
+                  ? "Share a private link to send files across networks."
+                  : "Pair your devices and share files over local Wi-Fi."
+                : tab === "Transfers"
+                  ? "Track incoming requests and file progress."
+                  : tab === "Devices"
+                    ? "Devices in your sharing session."
+                    : "Manage this device and your transfer preferences."}
+            </p>
+          </header>
+          {error && (
+            <div role="alert" className="alert row">
+              <CircleHelp size={17} />
+              {error}
+              <button
+                className="ghost"
+                aria-label="Dismiss error"
+                onClick={() => setError("")}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+          {note && (
+            <div role="status" className="alert row">
+              <Check size={16} />
+              {note}
+              <button
+                className="ghost"
+                aria-label="Dismiss notification"
+                onClick={() => setNote("")}
+              >
+                <X />
+              </button>
+            </div>
+          )}
+          {tab === "Workspace" && (
+            <>
+              <div className="mode-switch">
+                <button
+                  aria-pressed={!isRemote}
+                  onClick={() =>
+                    isRemote &&
+                    setNote(
+                      "Open the VimalShare laptop launcher to start nearby sharing.",
+                    )
+                  }
+                >
+                  <Wifi />
+                  Nearby
+                </button>
+                <button
+                  aria-pressed={!!isRemote}
+                  onClick={() => {
+                    if (!isRemote) {
+                      if (cfg?.remoteUrl) location.assign(cfg.remoteUrl);
+                      else
+                        setNote(
+                          "Open your deployed VimalShare HTTPS site to send across cities. Set PUBLIC_ORIGIN on the laptop to link it here.",
+                        );
+                    }
+                  }}
+                >
+                  <Link2 />
+                  Send by link
+                </button>
+              </div>
+              <div className="workspace-grid">
+                <section className="pair-card">
+                  <div className="card-head">
+                    <div>
+                      <h2>
+                        {isRemote
+                          ? "Private invite"
+                          : host
+                            ? "Pair a device"
+                            : me
+                              ? "Paired device"
+                              : "Join a group"}
+                      </h2>
+                      <p>
+                        {isRemote
+                          ? "Both devices stay online during transfer."
+                          : host
+                            ? "Scan this code with your phone camera."
+                            : me
+                              ? "Files travel over your local network."
+                              : "Scan the code shown on the host laptop."}
+                      </p>
+                    </div>
+                    <span className="card-icon">
+                      <QrCode />
+                    </span>
+                  </div>
+                  <div className="radar">
+                    {activeInvite ? (
+                      <div className="qr-tile">
+                        <img
+                          src={
+                            "data:image/svg+xml;charset=utf-8," +
+                            encodeURIComponent(invite!.qr)
+                          }
+                          alt="Single-use pairing QR code"
+                        />
+                      </div>
+                    ) : (
+                      <div className="stack" style={{ alignItems: "center" }}>
+                        <span className="brand-mark">
+                          {online ? <Wifi /> : <ScanLine />}
+                        </span>
+                        <strong>
+                          {isRemote
+                            ? online
+                              ? "Peer connected"
+                              : "Ready to connect"
+                            : host
+                              ? "Invite another device"
+                              : me
+                                ? snap?.devices[0]?.name
+                                : "Waiting for an invite"}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                  <div className="card-footer">
+                    {activeInvite ? (
+                      <>
+                        <span>
+                          <ShieldCheck
+                            size={14}
+                            style={{ display: "inline" }}
+                          />{" "}
+                          Expires in{" "}
+                          {Math.max(
+                            1,
+                            Math.ceil((invite!.expires - clock) / 60000),
+                          )}{" "}
+                          min
+                        </span>
+                        <button
+                          className="secondary"
+                          onClick={() => void copy()}
+                        >
+                          <Copy />
+                          Copy link
+                        </button>
+                      </>
+                    ) : (
+                      <span>
+                        {isRemote
+                          ? route
+                          : host
+                            ? "Single-use invite"
+                            : "Private local session"}
+                      </span>
+                    )}
+                    {host && (
+                      <button
+                        className="ghost"
+                        onClick={() => void run(() => newQr(address))}
+                      >
+                        <RefreshCw />
+                        {activeInvite ? "Refresh" : "Generate QR"}
+                      </button>
+                    )}
+                    {isRemote && !room && (
+                      <button
+                        className="primary"
+                        onClick={() => void run(createRoom)}
+                      >
+                        <Plus />
+                        Create link
+                      </button>
+                    )}
+                    {!host && !isRemote && !me && (
+                      <button
+                        className="secondary"
+                        onClick={() => setScan(true)}
+                      >
+                        <ScanLine />
+                        Scan QR code
+                      </button>
+                    )}
+                  </div>
+                </section>
+                <section className="send-card">
+                  <div className="card-head">
+                    <div>
+                      <h2>Send files</h2>
+                      <p>Choose files and select a receiving device.</p>
+                    </div>
+                    <span className="card-icon">
+                      <Send />
+                    </span>
+                  </div>
+                  <button
+                    className={"dropzone " + (drag ? "dragging" : "")}
+                    disabled={!!working}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDrag(true);
+                    }}
+                    onDragLeave={() => setDrag(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDrag(false);
+                      select(e.dataTransfer.files);
+                    }}
+                    onClick={() => pick.current?.click()}
+                  >
+                    <Upload />
+                    <strong>
+                      {files.length
+                        ? files.length + " selected"
+                        : "Choose files"}
+                    </strong>
+                    <small>
+                      {files.length
+                        ? size(files.reduce((n, f) => n + f.size, 0)) +
+                          " · Add more files"
+                        : "or drag and drop them here"}
+                    </small>
+                  </button>
+                  <input
+                    ref={pick}
+                    aria-label="Choose files to send"
+                    type="file"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      select(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                  {files.length > 0 && (
+                    <div className="row">
+                      <small>
+                        {files
+                          .slice(0, 2)
+                          .map((f) => f.name)
+                          .join(", ")}
+                      </small>
+                      <button
+                        className="ghost"
+                        disabled={!!working}
+                        onClick={() => setFiles([])}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                  <label>
+                    Send to
+                    <select
+                      aria-label="Receiving device"
+                      value={isRemote ? "peer" : target}
+                      onChange={(e) => setRecipient(e.target.value)}
+                    >
+                      {isRemote ? (
+                        <option value="peer">
+                          {online ? "Connected peer" : "Waiting for peer"}
+                        </option>
+                      ) : (
+                        <>
+                          {!peers.length && (
+                            <option value="">Waiting for a device</option>
+                          )}
+                          {peers.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                              {d.online ? "" : " · offline"}
+                            </option>
+                          ))}
+                        </>
+                      )}
+                    </select>
+                  </label>
+                  {!isRemote && !host && target && target !== "host" && (
+                    <small>The host laptop stores a temporary copy until the receiver verifies the file.</small>
+                  )}
+                  <button
+                    className="primary"
+                    disabled={
+                      !!working ||
+                      !files.length ||
+                      !online ||
+                      (!isRemote && !target)
+                    }
+                    onClick={() => void run(send)}
+                  >
+                    <Send />
+                    {working || "Send files"}
+                  </button>
+                </section>
+              </div>
+              {transfers}
+            </>
+          )}
+          {tab === "Transfers" && transfers}
+          {tab === "Devices" && (
+            <section className="panel stack">
+              <h2>Session devices</h2>
+              {(isRemote
+                ? online
+                  ? [{ id: "peer", name: "Remote peer", online: true }]
+                  : []
+                : snap?.devices || []
+              ).map((d) => (
+                <div className="history-row row" key={d.id}>
+                  <span className="card-icon">
+                    {d.id === "host" ? <Laptop /> : <Smartphone />}
+                  </span>
+                  <strong>{d.name}</strong>
+                  <span className={"pill " + (d.online ? "good" : "")}>
+                    {d.id === me
+                      ? "This device"
+                      : d.online
+                        ? "Online"
+                        : "Offline"}
+                  </span>
+                </div>
+              ))}
+              {!me && <p>Join a session to see connected devices.</p>}
+            </section>
+          )}
+          {tab === "Settings" && (
+            <section className="panel stack">
+              <h2>Sharing settings</h2>
+              {host && (
+                <>
+                  <label>
+                    Hotspot interface
+                    <select
+                      value={address}
+                      onChange={(e) => {
+                        setAddress(e.target.value);
+                        void run(() => newQr(e.target.value));
+                      }}
+                    >
+                      {!snap?.adapters?.length && (
+                        <option value="">
+                          Connect to a private Wi-Fi network
+                        </option>
+                      )}
+                      {snap?.adapters?.map((a) => (
+                        <option key={a.address} value={a.address}>
+                          {a.label} · {a.address}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div>
+                    <strong>Receive folder</strong>
+                    <p>{snap?.destination}</p>
+                    {snap?.canPick && (
+                      <button
+                        className="secondary"
+                        onClick={() =>
+                          void run(async () => {
+                            await request("/api/folder", token, {});
+                            await local.current?.refresh();
+                          })
+                        }
+                      >
+                        <FolderOpen />
+                        Choose folder
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+              <div>
+                <strong>
+                  {isRemote ? "Internet connection" : "Personal hotspot"}
+                </strong>
+                <p>
+                  {isRemote
+                    ? "Both peers must stay online. Relay traffic uses internet data."
+                    : "Use a trusted Wi-Fi network. Connect both devices to the same hotspot and allow VimalShare through the laptop firewall on the private network."}
+                </p>
+              </div>
+              {!isRemote && (
+                <button className="secondary" onClick={() => setScan(true)}>
+                  <ScanLine />
+                  Scan pairing code
+                </button>
+              )}
+              {room && (
+                <button
+                  className="secondary"
+                  onClick={() => {
+                    if (
+                      confirm(
+                        "Leave this session and remove its received files from browser storage?",
+                      )
+                    )
+                      void run(endRoom);
+                  }}
+                >
+                  Leave session
+                </button>
+              )}
+            </section>
+          )}
+        </div>
+      </main>
+      {scan && <Scanner close={() => setScan(false)} />}
+    </div>
+  );
+}
