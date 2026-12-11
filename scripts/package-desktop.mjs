@@ -77,7 +77,8 @@ try {
       path.join(app, "package.json"),
       JSON.stringify({
         name: "vimalshare",
-        version: "0.1.0",
+        version: JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))
+          .version,
         description: "Private file sharing",
         author: "VimalShare",
         main: "main.cjs",
@@ -119,6 +120,9 @@ try {
           { from: path.join(app, "node_modules"), to: "app/node_modules" },
         ],
         directories: { output: release },
+        // Fixed names keep the website's .../releases/latest/download/<name> links stable.
+        nsis: { artifactName: "VimalShare-Setup-x64.${ext}" },
+        appImage: { artifactName: "VimalShare-x86_64.${ext}" },
         linux: { icon: "icon.png", category: "Network" },
       },
     });

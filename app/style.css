@@ -543,6 +543,30 @@ button svg {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+/* Website Nearby panel: download buttons and the four setup steps. */
+.nearby-help {
+  max-width: 760px;
+}
+.nearby-help .row > a {
+  flex: 1 1 220px;
+}
+.nearby-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--muted);
+  line-height: 1.55;
+  /* Tailwind's preflight removes list markers; the step numbers matter here. */
+  list-style: decimal;
+}
+.nearby-steps li::marker {
+  color: var(--accent-text);
+  font-weight: 700;
+}
+.nearby-steps strong {
+  color: var(--ink);
+}
 .code-join {
   display: grid;
   gap: 8px;

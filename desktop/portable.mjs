@@ -43,7 +43,7 @@ const service = await startLocal({
   destination: process.env.VIMALSHARE_DOWNLOADS,
   name: process.env.VIMALSHARE_NAME,
   chunkSize: process.env.CHUNK_BYTES,
-  remoteUrl: process.env.PUBLIC_ORIGIN,
+  remoteUrl: process.env.PUBLIC_ORIGIN || "https://vimalshare.online",
   pickFolder,
 });
 console.log(

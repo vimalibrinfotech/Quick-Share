@@ -6,9 +6,13 @@ VimalShare shares files in both directions between a laptop and a phone, between
 
 ## Start Nearby
 
-**Windows x64:** Download `VimalShare-windows-x64.zip` from the [Releases](../../releases) page, extract it and double-click `VimalShare.cmd`. On first launch the script asks before downloading a private Node.js runtime from nodejs.org and verifies its SHA-256 against the official release. Subsequent nearby sessions work offline. For an offline installation, supply the verified official runtime as `node.exe` alongside the launcher before opening it. [Node.js release checksums](https://nodejs.org/en/blog/release/v24.23.0)
+Download the desktop app from the [Releases](../../releases) page, or from **Nearby** on the website. It bundles everything it needs, so after installation Nearby works with no internet. The app runs in the system tray and opens its host dashboard in your default browser. The default receive directory is `~/Downloads/VimalShare`.
 
-**Linux x64:** Download `VimalShare-linux-x64.tar.gz` from the [Releases](../../releases) page, extract it and run the `VimalShare` executable inside the extracted directory. The Linux archive contains Node.js, the built web app, fonts and server dependencies. The desktop folder picker uses Zenity. The default receive directory is `~/Downloads/VimalShare`.
+**Windows 10 or 11 (x64):** Run `VimalShare-Setup-x64.exe`. The installer is not code-signed yet, so if SmartScreen warns, choose **More info → Run anyway**. When Windows Firewall asks, allow VimalShare on **private networks**.
+
+**Linux (x64):** Make `VimalShare-x86_64.AppImage` executable (`chmod +x VimalShare-x86_64.AppImage`) and open it. AppImages need FUSE 2. If it does not start, install it first. On Ubuntu 24.04, run `sudo apt install libfuse2t64`, and on Ubuntu 22.04, run `sudo apt install libfuse2`.
+
+To publish a release, set the version in `package.json` and push a matching tag, for example `git tag v0.1.0 && git push origin v0.1.0`. The **Desktop packages** workflow tests the code, builds both apps, and publishes them with a `SHA256SUMS` file. The website links always point to the latest release.
 
 1. Enable the Android hotspot and connect the laptop to it. Open the launcher on the laptop. Keep its window open while sharing. The private host dashboard opens in the default browser. If the browser does not open, use the loopback URL printed in the launcher window.
 2. Scan the QR with the phone’s system camera. On a supported secure browser origin the **Scan QR code** action also uses the camera. For a plain HTTP hotspot page, use the system camera or paste the invite link. On a laptop without a camera, open the address shown under the QR (for example `192.168.43.12:4242`), type the 6-digit code in **Join with code**, and click **Allow** on the host.

@@ -137,3 +137,10 @@ export function deviceName() {
               ? "Linux laptop"
               : "Browser device";
 }
+// Desktop app downloads. scripts/package-desktop.mjs gives each release asset a fixed
+// name, so these "latest" links always serve the newest GitHub Release.
+export const RELEASES = "https://github.com/vimalibrinfotech/Quick-Share/releases";
+export const DOWNLOAD_WINDOWS =
+  RELEASES + "/latest/download/VimalShare-Setup-x64.exe";
+export const DOWNLOAD_LINUX =
+  RELEASES + "/latest/download/VimalShare-x86_64.AppImage";

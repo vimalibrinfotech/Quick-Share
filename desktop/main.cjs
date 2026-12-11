@@ -3,6 +3,13 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 let service, tray;
 const base = app.getAppPath();
+// The app opens no windows: it is a tray icon plus a local server, and the UI runs in the
+// user's own browser. On Linux, where AppArmor can block the user namespaces Chromium's
+// sandbox needs (Ubuntu 24.04), its GPU and network helpers would otherwise crash at start-up.
+if (process.platform === "linux") {
+  app.commandLine.appendSwitch("no-sandbox");
+  app.disableHardwareAcceleration();
+}
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => {
@@ -22,7 +29,7 @@ else {
         destination: process.env.VIMALSHARE_DOWNLOADS,
         name: process.env.VIMALSHARE_NAME,
         chunkSize: process.env.CHUNK_BYTES,
-        remoteUrl: process.env.PUBLIC_ORIGIN,
+        remoteUrl: process.env.PUBLIC_ORIGIN || "https://vimalshare.online",
         pickFolder: async () => {
           const result = await dialog.showOpenDialog({
             properties: ["openDirectory", "createDirectory"],

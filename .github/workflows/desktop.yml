@@ -1,5 +1,11 @@
 name: Desktop packages
-on: [workflow_dispatch]
+# Push a tag such as v0.1.0 (matching package.json) to build, test and publish a GitHub Release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
 jobs:
   package:
     strategy:
@@ -24,5 +30,36 @@ jobs:
         with:
           name: VimalShare-${{ matrix.os }}
           path: |
-            release/*.exe
-            release/*.AppImage
+            release/VimalShare-Setup-x64.exe
+            release/VimalShare-x86_64.AppImage
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches package.json
+        run: |
+          expected="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $expected."
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: dist
+        run: sha256sum VimalShare-Setup-x64.exe VimalShare-x86_64.AppImage > SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "VimalShare $GITHUB_REF_NAME"
+          --generate-notes

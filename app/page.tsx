@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CircleHelp,
   Copy,
+  Download,
   FolderOpen,
   History,
   Laptop,
@@ -31,6 +32,9 @@ import {
   describe,
   deviceName,
   size,
+  RELEASES,
+  DOWNLOAD_WINDOWS,
+  DOWNLOAD_LINUX,
   type Config,
   type Snapshot,
   type Transfer,
@@ -66,7 +70,9 @@ export default function Page() {
   const [verifications, setVerifications] = useState<Record<string, Verification>>({});
   const [joinRequest, setJoinRequest] = useState<JoinRequest>(),
     [joinCode, setJoinCode] = useState(""),
-    [codeWaiting, setCodeWaiting] = useState(false);
+    [codeWaiting, setCodeWaiting] = useState(false),
+    // On the website, Nearby shows how to get the offline laptop app.
+    [nearbyHelp, setNearbyHelp] = useState(false);
   const joinTask = useRef<{ cancelled: boolean } | null>(null);
   const checking = useRef(new Set<string>());
   const local = useRef<Nearby | null>(null),
@@ -463,7 +469,7 @@ export default function Page() {
           <header className="intro">
             <h1>
               {tab === "Workspace"
-                ? isRemote
+                ? isRemote && !nearbyHelp
                   ? "Send by link"
                   : "Nearby sharing"
                 : tab}
@@ -471,7 +477,9 @@ export default function Page() {
             <p>
               {tab === "Workspace"
                 ? isRemote
-                  ? "Share a private link to send files across networks."
+                  ? nearbyHelp
+                    ? "Share offline at full Wi-Fi speed with the VimalShare laptop app."
+                    : "Share a private link to send files across networks."
                   : "Pair your devices and share files over local Wi-Fi."
                 : tab === "Transfers"
                   ? "Track incoming requests and file progress."
@@ -529,21 +537,17 @@ export default function Page() {
             <>
               <div className="mode-switch">
                 <button
-                  aria-pressed={!isRemote}
-                  onClick={() =>
-                    isRemote &&
-                    setNote(
-                      "Open the VimalShare laptop launcher to start nearby sharing.",
-                    )
-                  }
+                  aria-pressed={!isRemote || nearbyHelp}
+                  onClick={() => isRemote && setNearbyHelp(true)}
                 >
                   <Wifi />
                   Nearby
                 </button>
                 <button
-                  aria-pressed={!!isRemote}
+                  aria-pressed={!!isRemote && !nearbyHelp}
                   onClick={() => {
-                    if (!isRemote) {
+                    if (isRemote) setNearbyHelp(false);
+                    else {
                       if (cfg?.remoteUrl) location.assign(cfg.remoteUrl);
                       else
                         setNote(
@@ -556,6 +560,66 @@ export default function Page() {
                   Send by link
                 </button>
               </div>
+              {isRemote && nearbyHelp ? (
+                <section className="panel nearby-help stack">
+                  <div className="card-head">
+                    <div>
+                      <h2>Share offline at full Wi-Fi speed</h2>
+                      <p>
+                        Nearby runs on your laptop. Files go straight over your
+                        hotspot or Wi-Fi, with no internet and no mobile data.
+                      </p>
+                    </div>
+                    <span className="card-icon">
+                      <Wifi />
+                    </span>
+                  </div>
+                  <div className="row">
+                    <a className="primary" href={DOWNLOAD_WINDOWS}>
+                      <Download />
+                      Download for Windows
+                    </a>
+                    <a className="secondary" href={DOWNLOAD_LINUX}>
+                      <Download />
+                      Download for Linux
+                    </a>
+                  </div>
+                  <small className="muted">
+                    Windows 10 or 11 installer · Linux AppImage (x64) ·{" "}
+                    <a href={RELEASES} target="_blank" rel="noreferrer">
+                      All downloads and checksums
+                    </a>
+                  </small>
+                  <ol className="nearby-steps">
+                    <li>
+                      <strong>Install and open VimalShare on the laptop.</strong>{" "}
+                      If Windows SmartScreen warns, choose More info → Run
+                      anyway, and allow private networks when the firewall
+                      asks. On Linux, make the AppImage executable and open
+                      it. If it doesn&apos;t start, install libfuse2 (Ubuntu
+                      24.04: sudo apt install libfuse2t64).
+                    </li>
+                    <li>
+                      <strong>Turn on your phone hotspot and connect the laptop.</strong>{" "}
+                      Use the 5 GHz band for the best speed. Mobile data can
+                      stay off.
+                    </li>
+                    <li>
+                      <strong>Pair.</strong> Scan the QR on the laptop with
+                      your phone camera. On another laptop, open the address
+                      shown under the QR and type the 6-digit code.
+                    </li>
+                    <li>
+                      <strong>Send.</strong> Choose files, click Send files and
+                      accept on the other device.
+                    </li>
+                  </ol>
+                  <small className="muted">
+                    Mac, and phone-to-phone sharing without a laptop, are
+                    coming later. Until then, use Send by link.
+                  </small>
+                </section>
+              ) : (
               <div className="workspace-grid">
                 <section className="pair-card">
                   <div className="card-head">
@@ -881,6 +945,7 @@ export default function Page() {
                   </button>
                 </section>
               </div>
+              )}
               {transfers}
             </>
           )}
