@@ -414,6 +414,9 @@ button svg {
   color: var(--muted);
   line-height: 1.5;
 }
+.panel p {
+  overflow-wrap: anywhere;
+}
 .panel h2 + p,
 .pair-card h2 + p,
 .send-card h2 + p {
@@ -429,10 +432,21 @@ button svg {
   flex-wrap: wrap;
   gap: 12px;
 }
+/* Keep the icon or count pill beside the heading instead of under it. */
+.card-head,
+.section-head {
+  flex-wrap: nowrap;
+}
+.card-head > div:first-child,
+.section-head > div:first-child {
+  flex: 1;
+  min-width: 0;
+}
 .card-icon,
 .icon-bubble {
   width: 40px;
   height: 40px;
+  flex: none;
   display: inline-grid;
   place-items: center;
   border-radius: 12px;
@@ -481,6 +495,13 @@ button svg {
 .radar > svg:not(.qr-tile),
 .radar > .qr-placeholder {
   color: var(--accent-text);
+}
+.radar-status {
+  justify-items: center;
+  text-align: center;
+}
+.radar-status strong {
+  overflow-wrap: anywhere;
 }
 .card-footer {
   display: flex;
@@ -761,6 +782,16 @@ input[type="file"]::file-selector-button {
   flex-basis: 100%;
   margin: 0;
 }
+.transfer-info {
+  flex-wrap: nowrap;
+}
+.transfer-text {
+  flex: 1;
+  min-width: 0;
+}
+.actions:empty {
+  display: none;
+}
 .progress,
 progress {
   height: 6px;
@@ -818,6 +849,17 @@ progress::-moz-progress-bar {
 .alert[role="alert"] {
   color: var(--danger);
   background: var(--danger-soft);
+}
+/* Icon, message and close button stay on one line; the message wraps. */
+.alert.dismissible {
+  flex-wrap: nowrap;
+}
+.alert.dismissible > .ghost:last-child {
+  flex: none;
+  margin-left: auto;
+}
+.topbar-brand {
+  display: none;
 }
 .overlay {
   position: fixed;
@@ -936,7 +978,98 @@ progress::-moz-progress-bar {
     padding: 26px 20px 40px;
   }
 }
+/* Phones: compact sticky header on top, app-style tab bar at the bottom. */
 @media (max-width: 680px) {
+  .sidebar {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 10;
+    display: block;
+    height: auto;
+    padding: 6px max(8px, env(safe-area-inset-right))
+      max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    border-right: 0;
+    border-bottom: 0;
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -6px 18px -14px rgb(20 15 40 / 0.35);
+  }
+  .sidebar .brand,
+  .sidebar .profile {
+    display: none;
+  }
+  .sidebar nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .sidebar .nav-item {
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+    min-height: 54px;
+    padding: 6px 2px;
+    border-radius: 12px;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    text-align: center;
+  }
+  .sidebar .nav-item svg {
+    width: 20px;
+    height: 20px;
+  }
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 9;
+    flex-wrap: nowrap;
+    gap: 10px;
+    min-height: 56px;
+    padding: max(8px, env(safe-area-inset-top))
+      max(15px, env(safe-area-inset-right)) 8px
+      max(15px, env(safe-area-inset-left));
+  }
+  .topbar .crumb {
+    display: none;
+  }
+  .topbar .topbar-brand {
+    display: inline-flex;
+    flex: none;
+    gap: 8px;
+    font-size: 20px;
+  }
+  .topbar-brand .brand-mark {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+  }
+  .topbar-brand .brand-mark svg {
+    width: 20px;
+    height: 20px;
+  }
+  .topbar-actions {
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-width: 0;
+  }
+  .topbar-actions .pill {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .topbar-actions .icon-button {
+    flex: none;
+  }
+  .content {
+    padding: 22px max(15px, env(safe-area-inset-right))
+      calc(100px + env(safe-area-inset-bottom))
+      max(15px, env(safe-area-inset-left));
+  }
+  .content h1 {
+    font-size: clamp(1.7rem, 7.5vw, 2.1rem);
+  }
   .workspace-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: 15px;
@@ -948,15 +1081,6 @@ progress::-moz-progress-bar {
     padding: 18px;
     border-radius: 15px;
   }
-  .content {
-    padding: 24px 15px 34px;
-  }
-  .sidebar {
-    padding: 9px 15px;
-  }
-  .topbar {
-    padding-inline: 15px;
-  }
   .radar {
     min-height: 196px;
   }
@@ -967,34 +1091,52 @@ progress::-moz-progress-bar {
     margin-top: 15px;
   }
   .mode-switch {
-    margin-block: 16px;
-  }
-  .dropzone {
-    min-height: 126px;
-  }
-  .overlay {
-    padding: 12px;
-  }
-}
-@media (max-width: 440px) {
-  .sidebar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .sidebar nav {
-    gap: 2px;
-  }
-  .nav-item {
-    flex: 1 1 auto;
-    justify-content: center;
-  }
-  .mode-switch {
     display: flex;
+    margin-block: 6px 2px;
   }
   .mode-switch button,
   .mode-switch a {
     flex: 1;
     padding-inline: 9px;
+  }
+  .dropzone {
+    min-height: 126px;
+  }
+  /* Buttons take the full row so they are easy to tap. */
+  .card-footer > :is(.primary, .secondary) {
+    flex: 1 1 100%;
+  }
+  .join-request > .row {
+    flex: 1 1 100%;
+  }
+  .join-request > .row > button,
+  .modal .row > button {
+    flex: 1;
+  }
+  .transfer-head > .transfer-info {
+    flex-basis: 100%;
+  }
+  .transfer-head > .pill {
+    margin-left: 50px;
+  }
+  .history-row > .actions {
+    flex-basis: 100%;
+  }
+  .actions > :is(.primary, .secondary) {
+    flex: 1 1 auto;
+  }
+  .overlay {
+    padding: 12px;
+  }
+}
+@media (max-width: 400px) {
+  .pill-extra {
+    display: none;
+  }
+}
+@media (max-width: 349px) {
+  .topbar-brand .brand-name {
+    display: none;
   }
 }
 @media (pointer: coarse) {
@@ -1006,6 +1148,13 @@ progress::-moz-progress-bar {
   .mode-switch button,
   .mode-switch a {
     min-height: 44px;
+  }
+  /* 16px stops iOS Safari from zooming in when a field gets focus. */
+  select,
+  input:not([type="file"]):not([type="radio"]):not([type="checkbox"]):not(
+      [type="range"]
+    ) {
+    font-size: 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

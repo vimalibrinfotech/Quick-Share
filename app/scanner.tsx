@@ -7,6 +7,8 @@ export function Scanner({ close }: { close: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const [message, set] = useState("Point the camera at a VimalShare pairing code.");
   const [link, setLink] = useState("");
+  // Hides the empty video box when no camera can be used.
+  const [noCamera, setNoCamera] = useState(false);
   function open(value: string) {
     try {
       const u = new URL(value);
@@ -31,6 +33,7 @@ export function Scanner({ close }: { close: () => void }) {
       BarcodeDetector?: new (o: { formats: string[] }) => Detector;
     };
     if (!api.BarcodeDetector || !navigator.mediaDevices) {
+      setNoCamera(true);
       set(
         "Use your phone camera to scan the code, or paste the pairing link below.",
       );
@@ -62,10 +65,16 @@ export function Scanner({ close }: { close: () => void }) {
           void video.current
             .play()
             .then(scan)
-            .catch(() => set("Camera unavailable. Paste the link below."));
+            .catch(() => {
+              setNoCamera(true);
+              set("Camera unavailable. Paste the link below.");
+            });
         }
       })
-      .catch(() => set("Allow camera access or paste the link below."));
+      .catch(() => {
+        setNoCamera(true);
+        set("Allow camera access or paste the link below.");
+      });
     return () => {
       stopped = true;
       clearTimeout(timer);
@@ -86,6 +95,7 @@ export function Scanner({ close }: { close: () => void }) {
           ref={video}
           playsInline
           muted
+          hidden={noCamera}
           style={{ maxWidth: "100%", maxHeight: 180 }}
         />
         <label>

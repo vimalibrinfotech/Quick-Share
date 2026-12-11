@@ -405,18 +405,30 @@ export default function Page() {
       </aside>
       <main className="main">
         <header className="topbar">
-          <span className="row">
+          <a className="brand topbar-brand" href="/" aria-label="VimalShare home">
+            <span className="brand-mark">
+              <ScanLine />
+            </span>
+            <span className="brand-name">VimalShare</span>
+          </a>
+          <span className="row crumb">
             <Radio size={16} />
             VimalShare <ChevronRight size={14} />
             {tab}
           </span>
-          <div className="row">
+          <div className="row topbar-actions">
             <span className={"pill " + (online ? "good" : "")}>
               ●{" "}
               {online
                 ? isRemote
                   ? "Peer connected"
-                  : host ? "Host ready" : "Connected to host"
+                  : host ? "Host ready" : (
+                      <>
+                        Connected
+                        {/* Dropped on narrow phones so the header stays on one line. */}
+                        <span className="pill-extra"> to host</span>
+                      </>
+                    )
                 : cfg
                   ? "Standby"
                   : "Starting"}
@@ -455,7 +467,7 @@ export default function Page() {
             </p>
           </header>
           {error && (
-            <div role="alert" className="alert row">
+            <div role="alert" className="alert row dismissible">
               <CircleHelp size={17} />
               {error}
               <button
@@ -468,7 +480,7 @@ export default function Page() {
             </div>
           )}
           {note && (
-            <div role="status" className="alert row">
+            <div role="status" className="alert row dismissible">
               <Check size={16} />
               {note}
               <button
@@ -569,7 +581,7 @@ export default function Page() {
                         />
                       </div>
                     ) : (
-                      <div className="stack" style={{ alignItems: "center" }}>
+                      <div className="stack radar-status">
                         <span className="brand-mark">
                           {online ? <Wifi /> : <ScanLine />}
                         </span>

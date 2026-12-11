@@ -128,12 +128,12 @@ export default function TransferRow({
   }
   return (
     <article className="history-row stack">
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <div className="row">
+      <div className="row transfer-head" style={{ justifyContent: "space-between" }}>
+        <div className="row transfer-info">
           <span className="card-icon">
             {incoming ? <ArrowDownLeft /> : <ArrowUpRight />}
           </span>
-          <div>
+          <div className="transfer-text">
             <strong style={{ overflowWrap: "anywhere" }}>{t.name}</strong>
             <p className="muted">
               {size(t.size)} · {verified
@@ -220,7 +220,7 @@ export default function TransferRow({
         <p className="alert" role="alert">{verificationError}</p>
       )}
       {controlError && <p className="alert" role="alert">{controlError}</p>}
-      <div className="row">
+      <div className="row actions">
         {incoming && t.state === "offered" && (
           <button className="primary" disabled={!!pending} onClick={() => void control("Accepting…", () => action("accept"))}>
             <Check />
