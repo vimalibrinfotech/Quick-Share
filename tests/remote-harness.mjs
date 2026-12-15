@@ -164,7 +164,28 @@ export async function harness(t, { pipe = "" } = {}) {
     else if (JSON.parse(data).op === "block")
       seen.deepest = Math.max(seen.deepest, sender.flight?.ends.length ?? 0);
   };
-  const connect = () => {
+  // WebRTC statistics as a browser reports them: `relayed` lists a TURN relay pair, otherwise
+  // the selected pair is not listed yet, as happens right after a channel opens.
+  const peer = (relayed) => ({
+    close() {},
+    getStats: async () =>
+      new Map(
+        relayed
+          ? [
+              ["T", { type: "transport", selectedCandidatePairId: "P" }],
+              ["P", { type: "candidate-pair", state: "succeeded", nominated: true, localCandidateId: "L", remoteCandidateId: "R" }],
+              ["L", { type: "local-candidate", candidateType: "relay" }],
+              ["R", { type: "remote-candidate", candidateType: "srflx" }],
+            ]
+          : [],
+      ),
+  });
+  // `relay` names the side whose statistics show a relayed route.
+  const connect = ({ relay } = {}) => {
+    if (relay) {
+      a.pc = peer(relay === "owner");
+      b.pc = peer(relay === "guest");
+    }
     const gen = () => ({
       readyState: "open",
       bufferedAmount: 0,

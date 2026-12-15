@@ -357,25 +357,14 @@ export class Remote {
       if (this.room.role === "owner") await this.shareKey();
       for (const t of this.items.values())
         if (t.sender === this.room.role) this.post({ op: "offer", item: t });
-      const stats = await this.pc?.getStats();
-      let relayed = false;
-      stats?.forEach((report) => {
-        if (
-          report.type === "candidate-pair" &&
-          report.state === "succeeded" &&
-          report.nominated
-        ) {
-          relayed = [report.localCandidateId, report.remoteCandidateId].some(
-            (key) => stats.get(key)?.candidateType === "relay",
-          );
-          this.path = relayed ? "Encrypted relay" : "Direct internet";
-          this.showRoute();
-        }
-      });
+      const relayed = await this.detectRoute(channel);
       // A relayed route is slow on long paths: carry file blocks over the server pipe instead.
+      // Either side may be the one that sees the relay, so it tells the other to open its end.
       const mode = pipeMode();
-      if (this.channel === channel && mode !== "never" && (relayed || mode === "always"))
+      if (this.channel === channel && mode !== "never" && (relayed || mode === "always")) {
         this.wantPipe();
+        this.post({ op: "pipe" });
+      }
     };
     channel.onclose = () => {
       if (this.channel === channel && !this.closed) {
@@ -436,6 +425,10 @@ export class Remote {
     }
     if (raw.length > 8192) throw Error("Invalid control frame.");
     const m = JSON.parse(raw);
+    if (m.op === "pipe") {
+      if (pipeMode() !== "never") this.wantPipe();
+      return;
+    }
     if (m.op === "pipe-key") {
       if (this.room.role !== "guest" || typeof m.key !== "string")
         throw Error("Invalid key.");
@@ -621,6 +614,33 @@ export class Remote {
       "encrypt",
       "decrypt",
     ]);
+  }
+  // Reports whether WebRTC connected through the TURN relay. Right after the channel opens, a
+  // browser may not list the selected candidate pair yet, so look again for a few seconds.
+  private async detectRoute(channel: RTCDataChannel) {
+    for (let i = 0; i < 10 && this.pc && this.channel === channel; i++) {
+      const stats = await this.pc.getStats().catch(() => undefined);
+      let pair: RTCIceCandidatePairStats | undefined;
+      stats?.forEach((r) => {
+        if (r.type === "transport" && r.selectedCandidatePairId)
+          pair = stats.get(r.selectedCandidatePairId);
+      });
+      if (!pair)
+        stats?.forEach((r) => {
+          if (r.type === "candidate-pair" && r.state === "succeeded" && r.nominated)
+            pair = r;
+        });
+      if (pair) {
+        const relayed = [pair.localCandidateId, pair.remoteCandidateId].some(
+          (key) => stats!.get(key)?.candidateType === "relay",
+        );
+        this.path = relayed ? "Encrypted relay" : "Direct internet";
+        this.showRoute();
+        return relayed;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return false;
   }
   private showRoute() {
     this.route = this.pipeReady ? "Fast relay" : this.path;

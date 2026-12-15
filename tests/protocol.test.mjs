@@ -126,3 +126,17 @@ test("the server pipe carries encrypted blocks, rejects altered ones and falls b
   }
   assert.deepEqual(errors, []);
 });
+
+test("a relayed route seen by only one side still opens the pipe on both", async (t) => {
+  const h = await harness(t),
+    { a, b, connect, wait, files, errors, seen } = h;
+  connect({ relay: "owner" });
+  await wait(() => a.pipeReady && b.pipeReady);
+  assert.equal(a.route, "Fast relay");
+  const { bytes, item } = await offer(h, b, a, "guest-to-owner.bin", 3_000_000);
+  await a.action(item, "accept");
+  await wait(() => b.items.get(item.id).state === "verified");
+  assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+  assert.equal(seen.channelFrames, 0, "no file bytes on the DataChannel");
+  assert.deepEqual(errors, []);
+});
