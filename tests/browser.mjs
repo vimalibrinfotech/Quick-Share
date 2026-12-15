@@ -17,12 +17,15 @@ const browser = await chromium.launch(
   process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {},
 );
 const contexts = [];
-async function page() {
+async function page(pipe = false) {
   const c = await browser.newContext({ acceptDownloads: true });
   contexts.push(c);
   await c.addInitScript(() =>
     Object.defineProperty(window, "showSaveFilePicker", { value: undefined }),
   );
+  // Send file blocks through the server pipe even though the local route is direct.
+  if (pipe)
+    await c.addInitScript(() => localStorage.setItem("vimalshare-pipe", "always"));
   return c.newPage();
 }
 async function select(p, name, bytes) {
@@ -116,8 +119,8 @@ try {
   const pairs = Number(process.env.BROWSER_PAIRS || 1),
     start = Date.now();
   async function exercise(i, via = "link") {
-    const a = await page(),
-      b = await page();
+    const a = await page(via === "pipe"),
+      b = await page(via === "pipe");
     await a.goto(origin);
     await a.getByRole("button", { name: "Create link" }).click();
     await a.getByAltText("Single-use pairing QR code").waitFor();
@@ -139,6 +142,9 @@ try {
       .getByText("Peer connected", { exact: true })
       .first()
       .waitFor({ timeout: 45000 });
+    if (via === "pipe")
+      for (const p of [a, b])
+        await p.getByText("Fast relay", { exact: true }).first().waitFor({ timeout: 15000 });
     for (const [sender, receiver, direction] of [
       [a, b, "out"],
       [b, a, "back"],
@@ -158,11 +164,13 @@ try {
   await Promise.all([
     ...Array.from({ length: pairs }, (_, i) => exercise(i)),
     exercise(pairs, "code"),
+    exercise(pairs + 1, "pipe"),
   ]);
   console.log(
     JSON.stringify({
-      verifiedRtcPairs: pairs + 1,
+      verifiedRtcPairs: pairs + 2,
       joinedByCode: 1,
+      viaServerPipe: 1,
       bytesEachDirection: bytes.length,
       elapsedSeconds: (Date.now() - start) / 1000,
     }),

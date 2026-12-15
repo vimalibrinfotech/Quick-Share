@@ -32,6 +32,32 @@ const HIGH_WATER = 1024 * 1024;
 const LOW_WATER = 256 * 1024;
 // A connection attempt that has not opened by then is dropped and tried again.
 const CONNECT_MS = 20_000;
+// Blocks in flight on the server pipe, whose receipts take a longer round trip.
+const PIPE_WINDOW = 8;
+// A pipe frame: [16 B transfer id][8 B offset][12 B IV][AES-GCM ciphertext + 16 B tag].
+const PIPE_HEAD = 24,
+  PIPE_IV = 12,
+  PIPE_TAG = 16;
+// The receiver closes a pipe that queues more than this unprocessed.
+const PIPE_QUEUE = 16 * BLOCK;
+// Blocks that get no receipt for this long are sent again.
+const RECEIPT_MS = 20_000;
+// "always" uses the pipe even on direct routes and "never" disables it: a test and diagnostic switch.
+function pipeMode() {
+  try {
+    return typeof localStorage === "undefined"
+      ? ""
+      : localStorage.getItem("vimalshare-pipe") || "";
+  } catch {
+    return "";
+  }
+}
+const uuidBytes = (id: string) =>
+  Uint8Array.from(id.replace(/-/g, "").match(/../g)!, (h) => parseInt(h, 16));
+const uuidText = (b: Uint8Array) => {
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
+};
 // Verification gives up after this long without progress, then retries over a fresh connection.
 const STALL_MS = 30_000;
 const storageKey = (room: Room) =>
@@ -108,7 +134,29 @@ export class Remote {
   private retry?: ReturnType<typeof setTimeout>;
   // Blocks sent but not yet acknowledged: `next` is the next offset to send, `ends` the
   // acknowledgements still expected, and `stale` marks a flight the receiver stopped accepting.
-  private flight?: { id: string; next: number; ends: number[]; stale: boolean };
+  private flight?: {
+    id: string;
+    next: number;
+    ends: number[];
+    stale: boolean;
+    // Which path carries this flight's blocks.
+    via: "pipe" | "channel";
+    finishing?: boolean;
+  };
+  private stall?: ReturnType<typeof setTimeout>;
+  // Messages from the DataChannel and the pipe are handled one at a time, in arrival order.
+  private inbox = Promise.resolve();
+  // The server pipe: file blocks over a WebSocket when WebRTC only connects through the relay.
+  private pipe?: WebSocket;
+  private pipeReady = false;
+  private pipeWanted = false;
+  private pipeQueued = 0;
+  private pipeTimer?: ReturnType<typeof setTimeout>;
+  // End-to-end key for pipe blocks. The owner makes one per connection and sends it over the
+  // DataChannel, so the server that carries the blocks never sees it.
+  private key?: CryptoKey;
+  // The route WebRTC reported, shown while the pipe is not in use.
+  private path = "Internet";
   private offerId?: string;
   private offeredAt = 0;
   private socketDown = false;
@@ -303,27 +351,31 @@ export class Remote {
     this.channel = channel;
     channel.binaryType = "arraybuffer";
     channel.bufferedAmountLowThreshold = LOW_WATER;
-    let chain = Promise.resolve(),
-      queued = 0;
+    let queued = 0;
     channel.onopen = async () => {
       this.publish();
+      if (this.room.role === "owner") await this.shareKey();
       for (const t of this.items.values())
         if (t.sender === this.room.role) this.post({ op: "offer", item: t });
       const stats = await this.pc?.getStats();
+      let relayed = false;
       stats?.forEach((report) => {
         if (
           report.type === "candidate-pair" &&
           report.state === "succeeded" &&
           report.nominated
         ) {
-          const relayed = [
-            report.localCandidateId,
-            report.remoteCandidateId,
-          ].some((key) => stats.get(key)?.candidateType === "relay");
-          this.route = relayed ? "Encrypted relay" : "Direct internet";
-          this.publish();
+          relayed = [report.localCandidateId, report.remoteCandidateId].some(
+            (key) => stats.get(key)?.candidateType === "relay",
+          );
+          this.path = relayed ? "Encrypted relay" : "Direct internet";
+          this.showRoute();
         }
       });
+      // A relayed route is slow on long paths: carry file blocks over the server pipe instead.
+      const mode = pipeMode();
+      if (this.channel === channel && mode !== "never" && (relayed || mode === "always"))
+        this.wantPipe();
     };
     channel.onclose = () => {
       if (this.channel === channel && !this.closed) {
@@ -339,7 +391,7 @@ export class Remote {
         channel.close();
         return;
       }
-      chain = chain
+      this.inbox = this.inbox
         .then(async () => {
           if (this.channel === channel) await this.message(e.data);
         })
@@ -377,30 +429,25 @@ export class Remote {
       b.data.set(new Uint8Array(raw), b.filled);
       b.filled += raw.byteLength;
       if (b.filled === b.data.length) {
-        const t = this.items.get(b.id)!;
-        // Transferring the buffer to the disk worker detaches it on this thread.
-        const blockEnd = b.offset + b.filled;
         this.block = undefined;
-        // Blocks sent before a pause or a reconnect can arrive late: skip any that does not
-        // continue the file. The sender sees the unchanged offset in the receipt and resends.
-        if (t.state === "active" && b.offset === t.offset) {
-          const disk = await this.disk(t);
-          t.offset = await disk.call("write", {
-            bytes: b.data.buffer,
-            offset: b.offset,
-          });
-          if (Date.now() - this.touched > 300000) {
-            await trackTemp(t.id);
-            this.touched = Date.now();
-          }
-        }
-        this.sendStatus(t, blockEnd);
-        this.publish();
+        await this.land(this.items.get(b.id)!, b.offset, b.data.buffer as ArrayBuffer);
       }
       return;
     }
     if (raw.length > 8192) throw Error("Invalid control frame.");
     const m = JSON.parse(raw);
+    if (m.op === "pipe-key") {
+      if (this.room.role !== "guest" || typeof m.key !== "string")
+        throw Error("Invalid key.");
+      const raw = Uint8Array.from(atob(m.key), (c) => c.charCodeAt(0));
+      if (raw.length !== 32) throw Error("Invalid key.");
+      this.key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
+        "encrypt",
+        "decrypt",
+      ]);
+      this.openPipe();
+      return;
+    }
     if (m.op === "offer") {
       const p = m.item as Transfer;
       if (
@@ -549,6 +596,173 @@ export class Remote {
       this.publish();
     }
   }
+  // Writes a received block if it continues the file, then acknowledges it either way.
+  // Blocks sent before a pause or a reconnect can arrive late, and the two paths can overtake
+  // each other: a block that does not start at the confirmed offset is skipped, and the sender
+  // sees the unchanged offset in the receipt and sends again from there.
+  private async land(t: Transfer, offset: number, bytes: ArrayBuffer) {
+    const end = offset + bytes.byteLength;
+    if (t.state === "active" && offset === t.offset) {
+      const disk = await this.disk(t);
+      // Transferring the buffer to the disk worker detaches it on this thread.
+      t.offset = await disk.call("write", { bytes, offset });
+      if (Date.now() - this.touched > 300000) {
+        await trackTemp(t.id);
+        this.touched = Date.now();
+      }
+    }
+    this.sendStatus(t, end);
+    this.publish();
+  }
+  private async shareKey() {
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    this.post({ op: "pipe-key", key: btoa(String.fromCharCode(...raw)) });
+    this.key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
+      "encrypt",
+      "decrypt",
+    ]);
+  }
+  private showRoute() {
+    this.route = this.pipeReady ? "Fast relay" : this.path;
+    this.publish();
+  }
+  private wantPipe() {
+    this.pipeWanted = true;
+    this.openPipe();
+  }
+  private openPipe() {
+    // The guest waits for the owner's key, so a paired pipe always has keys on both sides.
+    if (
+      !this.pipeWanted ||
+      !this.key ||
+      this.pipe ||
+      this.closed ||
+      typeof WebSocket === "undefined"
+    )
+      return;
+    clearTimeout(this.pipeTimer);
+    const url = new URL("/api/pipe", location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(url.href);
+    ws.binaryType = "arraybuffer";
+    this.pipe = ws;
+    this.pipeQueued = 0;
+    // The token goes in the first message, never in the URL.
+    ws.onopen = () => ws.send(JSON.stringify({ token: this.room.token }));
+    ws.onmessage = (e) => {
+      if (this.pipe !== ws) return;
+      if (typeof e.data === "string") {
+        let type = "";
+        try {
+          type = JSON.parse(e.data).type;
+        } catch {}
+        if (type === "paired" || type === "unpaired") {
+          this.pipeReady = type === "paired";
+          this.showRoute();
+          void this.pump();
+        }
+        return;
+      }
+      const data = e.data as ArrayBuffer;
+      this.pipeQueued += data.byteLength;
+      if (this.pipeQueued > PIPE_QUEUE) {
+        this.dropPipe();
+        return;
+      }
+      this.inbox = this.inbox
+        .then(async () => {
+          if (this.pipe === ws) await this.pipeBlock(data);
+        })
+        .catch((e) => this.error(describe(e)))
+        .finally(() => {
+          this.pipeQueued -= data.byteLength;
+        });
+    };
+    ws.onclose = () => {
+      if (this.pipe !== ws) return;
+      this.pipe = undefined;
+      this.pipeReady = false;
+      this.showRoute();
+      void this.pump();
+      if (this.pipeWanted && !this.closed)
+        this.pipeTimer = setTimeout(() => this.openPipe(), 2000);
+    };
+  }
+  // Stops using the pipe for this connection: file blocks go over the DataChannel again.
+  private dropPipe() {
+    this.pipeWanted = false;
+    clearTimeout(this.pipeTimer);
+    const ws = this.pipe;
+    this.pipe = undefined;
+    this.pipeReady = false;
+    ws?.close();
+    if (!this.closed) this.showRoute();
+  }
+  private async sendPipe(ws: WebSocket, t: Transfer, offset: number, data: ArrayBuffer) {
+    const head = new Uint8Array(PIPE_HEAD);
+    head.set(uuidBytes(t.id));
+    const view = new DataView(head.buffer);
+    view.setUint32(16, Math.floor(offset / 2 ** 32));
+    view.setUint32(20, offset >>> 0);
+    const iv = crypto.getRandomValues(new Uint8Array(PIPE_IV));
+    // The header is authenticated, so a block cannot be moved to another file or offset.
+    const sealed = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: head },
+      this.key!,
+      data,
+    );
+    const frame = new Uint8Array(PIPE_HEAD + PIPE_IV + sealed.byteLength);
+    frame.set(head);
+    frame.set(iv, PIPE_HEAD);
+    frame.set(new Uint8Array(sealed), PIPE_HEAD + PIPE_IV);
+    if (this.pipe === ws && ws.readyState === 1) ws.send(frame);
+  }
+  private async pipeBlock(data: ArrayBuffer) {
+    const length = data.byteLength - PIPE_HEAD - PIPE_IV - PIPE_TAG;
+    if (length < 1 || length > BLOCK || !this.key) return;
+    const head = new Uint8Array(data, 0, PIPE_HEAD);
+    const view = new DataView(data);
+    const offset = view.getUint32(16) * 2 ** 32 + view.getUint32(20);
+    const t = this.items.get(uuidText(head.subarray(0, 16)));
+    if (
+      !t ||
+      t.recipient !== this.room.role ||
+      !["active", "paused", "cancelled"].includes(t.state) ||
+      offset + length > t.size
+    )
+      return;
+    let plain: ArrayBuffer;
+    try {
+      plain = await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: new Uint8Array(data, PIPE_HEAD, PIPE_IV),
+          additionalData: head,
+        },
+        this.key,
+        new Uint8Array(data, PIPE_HEAD + PIPE_IV),
+      );
+    } catch {
+      // Altered or foreign data: stop trusting the pipe and use the DataChannel.
+      this.dropPipe();
+      return;
+    }
+    await this.land(t, offset, plain);
+  }
+  // Blocks that get no receipt (a pipe that lost them, for instance) would stall the flight
+  // forever: after RECEIPT_MS without progress, start again from the confirmed offset.
+  private watchReceipts() {
+    clearTimeout(this.stall);
+    const f = this.flight;
+    if (!f || f.finishing || !f.ends.length) return;
+    const waiting = f.ends[0];
+    this.stall = setTimeout(() => {
+      if (this.flight === f && f.ends[0] === waiting) {
+        this.flight = undefined;
+        void this.pump();
+      }
+    }, RECEIPT_MS);
+  }
   // Browser storage calls can stop answering, which left a finished file at "Verifying file" forever.
   // After STALL_MS without progress, throw instead: the connection resets and the sender's next
   // "finish" message starts verification again.
@@ -692,8 +906,18 @@ export class Remote {
         if (this.channel !== c || c.readyState !== "open") return;
         // With nothing outstanding, restart from the receiver's confirmed offset.
         if (this.flight && !this.flight.ends.length) this.flight = undefined;
-        const f = this.flight;
-        if (f && (f.stale || f.ends.length >= WINDOW)) return;
+        const pipe = this.pipe;
+        const via =
+          this.pipeReady && this.key && pipe?.readyState === 1 ? "pipe" : "channel";
+        let f = this.flight;
+        if (f && f.via !== via) {
+          // A lost pipe may have dropped its blocks: start again over the DataChannel.
+          if (f.via === "pipe") f = this.flight = undefined;
+          // A new pipe takes over once the DataChannel's blocks are confirmed.
+          else return;
+        }
+        if (f && (f.stale || f.ends.length >= (via === "pipe" ? PIPE_WINDOW : WINDOW)))
+          return;
         const t = f
           ? this.items.get(f.id)
           : [...this.items.values()].find(
@@ -708,10 +932,12 @@ export class Remote {
           next: t.offset,
           ends: [],
           stale: false,
+          via,
         });
         if (flight.next >= t.size) {
           // Everything is sent: ask for verification once every block is confirmed.
           if (flight.ends.length || t.offset !== t.size) return;
+          flight.finishing = true;
           flight.ends.push(t.size);
           this.post({ op: "finish", id: t.id });
           return;
@@ -727,6 +953,10 @@ export class Remote {
         if (this.channel !== c || c.readyState !== "open") return;
         flight.next = start + data.byteLength;
         flight.ends.push(flight.next);
+        if (via === "pipe") {
+          await this.sendPipe(pipe!, t, start, data);
+          continue;
+        }
         this.post({
           op: "block",
           id: t.id,
@@ -749,6 +979,7 @@ export class Remote {
       this.schedule();
     } finally {
       this.busy = false;
+      this.watchReceipts();
     }
   }
   private reset() {
@@ -762,12 +993,16 @@ export class Remote {
     this.block = undefined;
     this.flight = undefined;
     this.pendingIce = [];
+    // Each connection agrees on a new key and opens its own pipe.
+    this.key = undefined;
+    this.dropPipe();
     this.publish();
   }
   dispose() {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.retry);
+    clearTimeout(this.stall);
     if (typeof document !== "undefined")
       document.removeEventListener("visibilitychange", this.onVisible);
     this.socket.disconnect();

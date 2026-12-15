@@ -1,163 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import vm from "node:vm";
-import ts from "typescript";
-import { digestFile } from "../public/digest.js";
+import { harness } from "./remote-harness.mjs";
 
-// Exercise the shipped remote controller and storage worker with an ordered in-process channel.
-// Browser/ICE negotiation and physical disk throughput are separate test targets.
+// Offers a random file from `sender`, has `receiver` accept it, and returns both sides' rows.
+async function offer(h, sender, receiver, name, size = 8_900_003) {
+  const bytes = randomBytes(size);
+  await sender.send(new File([bytes], name));
+  await h.wait(() => [...receiver.items.values()].some((i) => i.name === name));
+  const item = [...receiver.items.values()].find((i) => i.name === name);
+  return { bytes, item };
+}
+
 test("remote binary protocol waits for approval, pauses, reconnects and verifies both directions", async (t) => {
-  const sources = await Promise.all(
-    ["lib/remote.ts", "public/sink.js"].map((p) => readFile(p, "utf8")),
-  );
-  const compiled = ts.transpileModule(sources[0], {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText;
-  const store = new Map(),
-    files = new Map(),
-    errors = [];
-  const storage = {
-    getItem: (k) => store.get(k) || null,
-    setItem: (k, v) => store.set(k, v),
-    removeItem: (k) => store.delete(k),
-  };
-  function fileHandle(name) {
-    const file = files.get(name) || { bytes: Buffer.alloc(0) };
-    files.set(name, file);
-    return {
-      getFile: async () => new File([file.bytes], name),
-      createSyncAccessHandle: async () => ({
-        getSize: () => file.bytes.length,
-        flush() {},
-        close() {},
-        truncate: (size) => {
-          file.bytes = file.bytes.subarray(0, size);
-        },
-        write(buffer, { at }) {
-          assert.equal(at, file.bytes.length);
-          file.bytes = Buffer.concat([file.bytes, Buffer.from(buffer)]);
-          return buffer.byteLength;
-        },
-      }),
-    };
-  }
-  const navigator = {
-    storage: {
-      getDirectory: async () => ({
-        getFileHandle: async (name) => fileHandle(name),
-      }),
-      estimate: async () => ({ quota: 2 ** 30, usage: 0 }),
-    },
-  };
-  class Worker {
-    constructor() {
-      const self = {
-        postMessage: (data) => queueMicrotask(() => this.onmessage({ data })),
-      };
-      vm.runInNewContext(sources[1], { self, navigator });
-      this.postMessage = (data, transfer = []) => {
-        const received = structuredClone(data, { transfer });
-        queueMicrotask(() => self.onmessage({ data: received }));
-      };
-    }
-    terminate() {}
-  }
-  const socket = { on() {}, connect() {}, disconnect() {}, emit() {} };
-  const modules = {
-    "socket.io-client": { io: () => socket },
-    "./client": {
-      checksum: (file, options = {}) => digestFile(file, options.onProgress),
-      describe: (e) => e.message,
-    },
-    "./storage": { trackTemp: async () => {}, removeTemp: async () => {} },
-  };
-  const exports = {};
-  vm.runInNewContext(compiled, {
-    exports,
-    require: (name) => modules[name],
-    sessionStorage: storage,
-    navigator,
-    Worker,
-    crypto,
-    Date,
-    setTimeout,
-    clearTimeout,
-    AbortController,
-    ArrayBuffer,
-    Uint8Array,
-  });
-  const { Remote } = exports,
-    make = (role) =>
-      new Remote(
-        { role, token: role.padEnd(43, "x") },
-        () => {},
-        (e) => errors.push(e),
-      );
-  const a = make("owner"),
-    b = make("guest");
-  t.after(() => {
-    a.dispose();
-    b.dispose();
-  });
-  // The most blocks one side had sent without a receipt, seen whenever it sends a block header.
-  let deepest = 0;
-  const note = (sender, data) => {
-    if (typeof data === "string" && JSON.parse(data).op === "block")
-      deepest = Math.max(deepest, sender.flight?.ends.length ?? 0);
-  };
-  const connect = () => {
-    const gen = () => ({
-      readyState: "open",
-      bufferedAmount: 0,
-      close() {
-        this.readyState = "closed";
-      },
-    });
-    const x = gen(),
-      y = gen();
-    x.send = (data) => {
-      note(a, data);
-      setImmediate(() => {
-        if (y.readyState === "open") y.onmessage({ data });
-      });
-    };
-    y.send = (data) => {
-      note(b, data);
-      setImmediate(() => {
-        if (x.readyState === "open") x.onmessage({ data });
-      });
-    };
-    a.attach(x);
-    b.attach(y);
-    x.onopen();
-    y.onopen();
-  };
-  const wait = async (check) => {
-    const end = Date.now() + 8000;
-    while (!check()) {
-      if (errors.length) assert.fail(errors.join("; "));
-      if (Date.now() > end) assert.fail("Protocol timed out");
-      await new Promise((r) => setTimeout(r, 2));
-    }
-  };
+  const h = await harness(t),
+    { a, b, connect, wait, files, errors, seen } = h;
   connect();
   for (const [sender, receiver, name] of [
     [a, b, "first"],
     [b, a, "second"],
   ]) {
-    const bytes = randomBytes(8_900_003);
-    await sender.send(new File([bytes], name + ".bin"));
-    await wait(() =>
-      [...receiver.items.values()].some((i) => i.name === name + ".bin"),
-    );
-    const item = [...receiver.items.values()].find(
-      (i) => i.name === name + ".bin",
-    );
+    const { bytes, item } = await offer(h, sender, receiver, name + ".bin");
     assert.equal(item.state, "offered");
     assert.equal(item.offset, 0);
     const original = sender.channel.send;
@@ -193,5 +56,73 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
     assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
   }
   assert.deepEqual(errors, []);
-  assert.ok(deepest > 1, "the sender keeps several blocks in flight");
+  assert.ok(seen.deepest > 1, "the sender keeps several blocks in flight");
+});
+
+test("the server pipe carries encrypted blocks, rejects altered ones and falls back to the DataChannel", async (t) => {
+  const h = await harness(t, { pipe: "always" }),
+    { a, b, connect, wait, files, errors, pipes, seen } = h;
+  connect();
+  await wait(() => a.pipeReady && b.pipeReady);
+  assert.equal(a.route, "Fast relay");
+
+  // 1. Blocks go over the pipe only, and the server never sees the plain bytes.
+  {
+    const { bytes, item } = await offer(h, a, b, "pipe.bin");
+    const probe = bytes.subarray(1000, 1064);
+    let plainSeen = false;
+    pipes.tamper = (frame) => {
+      if (Buffer.from(frame).includes(probe)) plainSeen = true;
+    };
+    await b.action(item, "accept");
+    await wait(() => a.items.get(item.id).state === "verified");
+    assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+    assert.equal(seen.channelFrames, 0, "no file bytes on the DataChannel");
+    assert.ok(pipes.frames >= 9, "every block went through the pipe");
+    assert.equal(plainSeen, false, "pipe frames are encrypted");
+  }
+
+  // 2. An altered frame is refused: the receiver stops using the pipe and the
+  //    transfer finishes over the DataChannel.
+  {
+    let altered = false;
+    pipes.tamper = (frame) => {
+      if (!altered) {
+        altered = true;
+        frame[frame.length - 1] ^= 1;
+      }
+    };
+    const { bytes, item } = await offer(h, b, a, "altered.bin");
+    await a.action(item, "accept");
+    await wait(() => b.items.get(item.id).state === "verified", 30000);
+    assert.equal(altered, true);
+    assert.equal(a.pipeReady, false, "the receiver dropped the pipe");
+    assert.ok(seen.channelFrames > 0, "the DataChannel finished the file");
+    assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+  }
+
+  // 3. A pipe that breaks mid-transfer: the sender continues on the DataChannel,
+  //    the pipe reconnects, and the file still verifies.
+  {
+    pipes.tamper = null;
+    a.reset();
+    b.reset();
+    connect();
+    await wait(() => a.pipeReady && b.pipeReady);
+    const before = pipes.frames;
+    let broken = false;
+    pipes.tamper = () => {
+      if (!broken && pipes.frames - before === 3) {
+        broken = true;
+        setImmediate(() => pipes.guest.close());
+      }
+    };
+    const { bytes, item } = await offer(h, a, b, "broken.bin");
+    await b.action(item, "accept");
+    await wait(() => a.items.get(item.id).state === "verified", 30000);
+    assert.equal(broken, true);
+    assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+    await wait(() => a.pipeReady && b.pipeReady, 5000);
+  }
+  assert.deepEqual(errors, []);
 });

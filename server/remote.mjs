@@ -4,6 +4,7 @@ import { createAdapter } from "@socket.io/redis-adapter";
 import { createHmac, randomInt } from "node:crypto";
 import path from "node:path";
 import { createWebServer, listen } from "./http.mjs";
+import { attachPipe } from "./pipe.mjs";
 import { id, secret, hash, fail, json, jsonBody, qrSvg, GiB } from "./util.mjs";
 
 export async function startRemote(opts = {}) {
@@ -242,7 +243,10 @@ export async function startRemote(opts = {}) {
     transports: ["websocket"],
     maxHttpBufferSize: 65536,
     allowRequest: (req, cb) => cb(null, allowed(req)),
+    // The file pipe answers upgrades on its own path and refuses the rest itself.
+    destroyUpgrade: false,
   });
+  const pipe = attachPipe(web, { auth, allowed });
   const sub = redis?.duplicate();
   if (sub) {
     await sub.connect();
@@ -297,6 +301,7 @@ export async function startRemote(opts = {}) {
     decideJoin: async (token, request, allow) =>
       decide(await auth(token), request, allow),
     close: async () => {
+      pipe.close();
       await new Promise((r) => io.close(r));
       await sub?.quit();
       await redis?.quit();
