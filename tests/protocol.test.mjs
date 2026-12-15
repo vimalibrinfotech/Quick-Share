@@ -104,6 +104,12 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
     a.dispose();
     b.dispose();
   });
+  // The most blocks one side had sent without a receipt, seen whenever it sends a block header.
+  let deepest = 0;
+  const note = (sender, data) => {
+    if (typeof data === "string" && JSON.parse(data).op === "block")
+      deepest = Math.max(deepest, sender.flight?.ends.length ?? 0);
+  };
   const connect = () => {
     const gen = () => ({
       readyState: "open",
@@ -114,14 +120,18 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
     });
     const x = gen(),
       y = gen();
-    x.send = (data) =>
+    x.send = (data) => {
+      note(a, data);
       setImmediate(() => {
         if (y.readyState === "open") y.onmessage({ data });
       });
-    y.send = (data) =>
+    };
+    y.send = (data) => {
+      note(b, data);
       setImmediate(() => {
         if (x.readyState === "open") x.onmessage({ data });
       });
+    };
     a.attach(x);
     b.attach(y);
     x.onopen();
@@ -183,4 +193,5 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
     assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
   }
   assert.deepEqual(errors, []);
+  assert.ok(deepest > 1, "the sender keeps several blocks in flight");
 });

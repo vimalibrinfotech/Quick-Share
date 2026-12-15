@@ -64,7 +64,6 @@ services:
       - --user-quota=4
       - --total-quota=240
       - --max-bps=12500000
-      - --bps-capacity=125000000
     restart: unless-stopped
 volumes:
   tls:

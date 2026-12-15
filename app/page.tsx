@@ -72,7 +72,9 @@ export default function Page() {
     [joinCode, setJoinCode] = useState(""),
     [codeWaiting, setCodeWaiting] = useState(false),
     // On the website, Nearby shows how to get the offline laptop app.
-    [nearbyHelp, setNearbyHelp] = useState(false);
+    [nearbyHelp, setNearbyHelp] = useState(false),
+    // Send by link: the other device has connected at least once, so the invite is used up.
+    [joined, setJoined] = useState(false);
   const joinTask = useRef<{ cancelled: boolean } | null>(null);
   const checking = useRef(new Set<string>());
   const local = useRef<Nearby | null>(null),
@@ -86,6 +88,7 @@ export default function Page() {
   const peers = snap?.devices.filter((x) => x.id !== me) || [],
     target = recipient || peers.find((x) => x.online)?.id || peers[0]?.id || "";
   const list = isRemote ? items : snap?.transfers || [];
+  const transferring = list.some((t) => t.state === "active");
   const run = async (fn: () => Promise<unknown>) => {
     try {
       setError("");
@@ -165,7 +168,8 @@ export default function Page() {
       setJoinRequest,
     );
     remote.current = client;
-    if (room.url && room.qr && room.expires)
+    setJoined(!!room.joined);
+    if (!room.joined && room.url && room.qr && room.expires)
       setInvite({
         url: room.url,
         qr: room.qr,
@@ -178,6 +182,43 @@ export default function Page() {
       remote.current = null;
     };
   }, [room, isRemote]);
+  // Once the devices connect, the invite's single guest slot is taken. Drop the invite, so a
+  // dropped connection shows "Reconnecting" instead of a QR and code that no longer work.
+  useEffect(() => {
+    if (!room || !isRemote || !online) return;
+    setJoined(true);
+    setInvite(undefined);
+    // Update storage without replacing `room`: a new room object would rebuild the connection.
+    sessionStorage.setItem(
+      "vimalshare-room",
+      JSON.stringify({ token: room.token, role: room.role, joined: true }),
+    );
+  }, [room, isRemote, online]);
+  // Keep the screen on while a file moves: a phone that locks itself pauses the page.
+  // The browser drops the lock whenever the page is hidden, so take it again on return.
+  useEffect(() => {
+    if (!transferring || !("wakeLock" in navigator)) return;
+    let lock: WakeLockSentinel | undefined,
+      alive = true;
+    const take = () => {
+      if (document.visibilityState !== "visible" || (lock && !lock.released))
+        return;
+      navigator.wakeLock.request("screen").then(
+        (l) => {
+          if (alive) lock = l;
+          else void l.release();
+        },
+        () => {},
+      );
+    };
+    take();
+    document.addEventListener("visibilitychange", take);
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", take);
+      void lock?.release().catch(() => {});
+    };
+  }, [transferring]);
   // An unanswered request expires on the server after 60 s.
   useEffect(() => {
     if (!joinRequest) return;
@@ -204,6 +245,7 @@ export default function Page() {
     setInvite(undefined);
     setJoinRequest(undefined);
     setOnline(false);
+    setJoined(false);
   }
   async function renewInvite() {
     if (!room) return;
@@ -330,7 +372,7 @@ export default function Page() {
     }
   }
   const activeInvite =
-    invite && invite.expires > clock && (!isRemote || !online);
+    invite && invite.expires > clock && (!isRemote || (!online && !joined));
   const transfers = (
     <section className="history">
       <div className="section-head">
@@ -667,7 +709,9 @@ export default function Page() {
                           {isRemote
                             ? online
                               ? "Peer connected"
-                              : "Ready to connect"
+                              : joined
+                                ? "Reconnecting to the other device…"
+                                : "Ready to connect"
                             : host
                               ? "Invite another device"
                               : me
@@ -762,6 +806,7 @@ export default function Page() {
                     {isRemote &&
                       room?.role === "owner" &&
                       !online &&
+                      !joined &&
                       (!activeInvite ||
                         (invite?.codeExpires ?? 0) <= clock) && (
                         <button
@@ -910,7 +955,11 @@ export default function Page() {
                     >
                       {isRemote ? (
                         <option value="peer">
-                          {online ? "Connected peer" : "Waiting for peer"}
+                          {online
+                            ? "Connected peer"
+                            : joined
+                              ? "Reconnecting to peer…"
+                              : "Waiting for peer"}
                         </option>
                       ) : (
                         <>

@@ -9,20 +9,50 @@ import {
   type JoinRequest,
 } from "./client";
 
-type Room = Partial<Invite> & { token: string; role: "owner" | "guest" };
+type Room = Partial<Invite> & {
+  token: string;
+  role: "owner" | "guest";
+  // Set once the two devices have connected: the invite is used up from then on.
+  joined?: boolean;
+};
 type Signal = {
   type: "offer" | "answer" | "candidate";
   sdp?: string;
   candidate?: RTCIceCandidateInit;
+  // Names the offer a signal belongs to, so answers and candidates from an abandoned attempt are ignored.
+  id?: string;
 };
 type Notice = (items: Transfer[], peer: boolean, route: string) => void;
 const BLOCK = 1024 * 1024;
+// Blocks sent ahead of the receiver's acknowledgement. The receiver closes the channel past
+// 4 blocks of unprocessed data, so 3 keeps a margin even for tabs still running older code.
+const WINDOW = 3;
+// The sender waits once this much is queued in the browser, until it falls to LOW_WATER.
+const HIGH_WATER = 1024 * 1024;
+const LOW_WATER = 256 * 1024;
+// A connection attempt that has not opened by then is dropped and tried again.
+const CONNECT_MS = 20_000;
 // Verification gives up after this long without progress, then retries over a fresh connection.
 const STALL_MS = 30_000;
 const storageKey = (room: Room) =>
   "vimalshare-transfers-" + room.token.slice(0, 20);
 async function fileHandle(id: string) {
   return (await navigator.storage.getDirectory()).getFileHandle("vimalshare-" + id);
+}
+
+// Resolves when the channel's send queue falls to its low-water mark. Waiting on the event, not
+// a short timer, matters in background tabs, where browsers run timers about once a second.
+// The fallback timer covers a channel that closes without firing the event.
+function drained(c: RTCDataChannel) {
+  return new Promise<void>((ok) => {
+    const done = () => {
+      clearTimeout(timer);
+      c.removeEventListener("bufferedamountlow", done);
+      ok();
+    };
+    const timer = setTimeout(done, 1000);
+    c.addEventListener("bufferedamountlow", done);
+  });
 }
 
 class Disk {
@@ -76,7 +106,17 @@ export class Remote {
   private closed = false;
   private recovering = false;
   private retry?: ReturnType<typeof setTimeout>;
-  private ack?: { id: string; end: number };
+  // Blocks sent but not yet acknowledged: `next` is the next offset to send, `ends` the
+  // acknowledgements still expected, and `stale` marks a flight the receiver stopped accepting.
+  private flight?: { id: string; next: number; ends: number[]; stale: boolean };
+  private offerId?: string;
+  private offeredAt = 0;
+  private socketDown = false;
+  private onVisible = () => {
+    if (document.visibilityState !== "visible" || this.closed) return;
+    // Back from a locked screen: ask for a connection now instead of waiting for a retry.
+    if (this.socket.connected && !this.pc) this.socket.emit("ready");
+  };
   constructor(
     public room: Room,
     private notify: Notice,
@@ -93,12 +133,28 @@ export class Remote {
       auth: { token: room.token },
       transports: ["websocket"],
       autoConnect: false,
+      reconnectionDelayMax: 2000,
     });
-    this.socket.on("connect", () => this.socket.emit("ready"));
+    this.socket.on("connect", () => {
+      if (this.socketDown) {
+        this.socketDown = false;
+        this.error("");
+      }
+      this.socket.emit("ready");
+    });
     this.socket.on("peer", () => {
-      if (room.role === "owner")
+      if (room.role === "owner") {
+        // The guest is back but our last offer never reached it (it was offline): start over,
+        // or both sides wait for each other forever.
+        if (
+          this.pc &&
+          !this.online &&
+          !this.making &&
+          Date.now() - this.offeredAt > 3000
+        )
+          this.reset();
         void this.offerConnection().catch((e) => this.error(describe(e)));
-      else if (!this.pc) this.socket.emit("ready");
+      } else if (!this.pc) this.socket.emit("ready");
     });
     this.socket.on("signal", (s: Signal) => {
       this.signalChain = this.signalChain
@@ -113,10 +169,22 @@ export class Remote {
       )
         onJoinRequest?.({ id: r.id, name: r.name.slice(0, 40) });
     });
-    this.socket.on("connect_error", (e) => this.error(e.message));
-    this.socket.on("left", () => this.reset());
+    this.socket.on("connect_error", (e) => {
+      // While Socket.IO keeps retrying, a raw "websocket error" means nothing to people.
+      if (this.socket.active) {
+        this.socketDown = true;
+        this.error("Connection lost. Reconnecting…");
+      } else this.error(e.message);
+    });
+    this.socket.on("left", () => {
+      // An offer sent now would go to an empty room and be lost.
+      clearTimeout(this.retry);
+      this.reset();
+    });
     this.socket.on("disconnect", () => this.reset());
     this.socket.connect();
+    if (typeof document !== "undefined")
+      document.addEventListener("visibilitychange", this.onVisible);
     this.publish();
   }
   get online() {
@@ -152,13 +220,21 @@ export class Remote {
       throw Error("Connection changed.");
     const pc = new RTCPeerConnection(config);
     this.pc = pc;
+    const id = this.offerId;
     pc.onicecandidate = (e) => {
       if (e.candidate)
         this.socket.emit("signal", {
           type: "candidate",
           candidate: e.candidate.toJSON(),
+          id,
         });
     };
+    setTimeout(() => {
+      if (this.pc === pc && !this.online && !this.closed) {
+        this.reset();
+        this.schedule();
+      }
+    }, CONNECT_MS);
     pc.ondatachannel = (e) => this.attach(e.channel);
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "failed" && this.pc === pc) {
@@ -181,17 +257,24 @@ export class Remote {
     if (this.pc || this.making || this.closed) return;
     this.making = true;
     try {
+      this.offerId = crypto.randomUUID();
       const pc = await this.connect();
       this.attach(pc.createDataChannel("files", { ordered: true }));
       await pc.setLocalDescription(await pc.createOffer());
-      this.socket.emit("signal", pc.localDescription?.toJSON());
+      this.offeredAt = Date.now();
+      this.socket.emit("signal", {
+        ...pc.localDescription?.toJSON(),
+        id: this.offerId,
+      });
     } finally {
       this.making = false;
     }
   }
   private async signal(s: Signal) {
+    // Signals without an id come from a tab still running older code.
+    const current = !s.id || s.id === this.offerId;
     if (s.type === "candidate") {
-      if (s.candidate) {
+      if (s.candidate && current) {
         if (this.pc?.remoteDescription)
           await this.pc.addIceCandidate(s.candidate);
         else this.pendingIce.push(s.candidate);
@@ -200,13 +283,15 @@ export class Remote {
     }
     if (s.type === "offer" && this.room.role === "guest") {
       if (this.pc) this.reset();
+      this.offerId = s.id;
       const pc = await this.connect();
       await pc.setRemoteDescription({ type: "offer", sdp: s.sdp });
       await pc.setLocalDescription(await pc.createAnswer());
-      this.socket.emit("signal", pc.localDescription?.toJSON());
+      this.socket.emit("signal", { ...pc.localDescription?.toJSON(), id: s.id });
     } else if (
       s.type === "answer" &&
       this.room.role === "owner" &&
+      current &&
       this.pc?.signalingState === "have-local-offer"
     )
       await this.pc.setRemoteDescription({ type: "answer", sdp: s.sdp });
@@ -217,6 +302,7 @@ export class Remote {
   private attach(channel: RTCDataChannel) {
     this.channel = channel;
     channel.binaryType = "arraybuffer";
+    channel.bufferedAmountLowThreshold = LOW_WATER;
     let chain = Promise.resolve(),
       queued = 0;
     channel.onopen = async () => {
@@ -295,7 +381,9 @@ export class Remote {
         // Transferring the buffer to the disk worker detaches it on this thread.
         const blockEnd = b.offset + b.filled;
         this.block = undefined;
-        if (t.state === "active") {
+        // Blocks sent before a pause or a reconnect can arrive late: skip any that does not
+        // continue the file. The sender sees the unchanged offset in the receipt and resends.
+        if (t.state === "active" && b.offset === t.offset) {
           const disk = await this.disk(t);
           t.offset = await disk.call("write", {
             bytes: b.data.buffer,
@@ -386,12 +474,17 @@ export class Remote {
         this.sources.delete(t.id);
       }
       t.offset = m.offset;
-      if (
-        this.ack?.id === t.id &&
-        (m.ackFor === this.ack.end ||
-          ["verified", "failed", "cancelled"].includes(t.state))
-      )
-        this.ack = undefined;
+      const f = this.flight;
+      if (f?.id === t.id) {
+        if (["verified", "failed", "cancelled"].includes(t.state))
+          this.flight = undefined;
+        else if (Number.isSafeInteger(m.ackFor)) {
+          const at = f.ends.indexOf(m.ackFor);
+          if (at >= 0) f.ends.splice(0, at + 1);
+          // The receiver skipped this block, so it skips the rest of the flight too.
+          if (m.offset !== m.ackFor) f.stale = true;
+        }
+      }
       this.publish();
       void this.pump();
       return;
@@ -414,13 +507,14 @@ export class Remote {
         !Number.isSafeInteger(m.length) ||
         m.length < 1 ||
         m.length > BLOCK ||
-        m.offset !== t.offset ||
+        !Number.isSafeInteger(m.offset) ||
+        m.offset < 0 ||
         m.offset + m.length > t.size
       )
         throw Error("Invalid block offset.");
       this.block = {
         id: t.id,
-        offset: t.offset,
+        offset: m.offset,
         data: new Uint8Array(m.length),
         filled: 0,
       };
@@ -586,50 +680,67 @@ export class Remote {
       if (t.recipient === this.room.role) await removeTemp(t.id);
     sessionStorage.removeItem(storageKey(this.room));
   }
+  // Sends up to WINDOW blocks ahead of the receiver's receipts. Waiting for each receipt before
+  // the next block left the link idle for a full round trip per block, which on a relay through
+  // a distant server cut throughput to a fraction of the line speed.
   private async pump() {
-    if (this.busy || this.ack || !this.online) return;
-    const t = [...this.items.values()].find(
-      (x) =>
-        x.sender === this.room.role &&
-        x.state === "active" &&
-        this.sources.has(x.id),
-    );
-    if (!t) return;
+    if (this.busy || !this.online) return;
     this.busy = true;
     const c = this.channel!;
     try {
-      if (t.offset === t.size) {
-        this.ack = { id: t.id, end: t.size };
-        this.post({ op: "finish", id: t.id });
-        return;
-      }
-      const start = t.offset;
-      const data = await this.sources
-        .get(t.id)!
-        .slice(start, start + BLOCK)
-        .arrayBuffer();
-      if (
-        this.channel !== c ||
-        c.readyState !== "open" ||
-        t.state !== "active" ||
-        t.offset !== start ||
-        this.ack
-      )
-        return;
-      this.ack = { id: t.id, end: start + data.byteLength };
-      this.post({
-        op: "block",
-        id: t.id,
-        offset: start,
-        length: data.byteLength,
-      });
-      const frame = Math.min(16384, this.pc?.sctp?.maxMessageSize || 16384);
-      for (let n = 0; n < data.byteLength; n += frame) {
-        while (c.bufferedAmount > 262144) {
-          if (c.readyState !== "open") throw Error("Disconnected.");
-          await new Promise((r) => setTimeout(r, 5));
+      for (;;) {
+        if (this.channel !== c || c.readyState !== "open") return;
+        // With nothing outstanding, restart from the receiver's confirmed offset.
+        if (this.flight && !this.flight.ends.length) this.flight = undefined;
+        const f = this.flight;
+        if (f && (f.stale || f.ends.length >= WINDOW)) return;
+        const t = f
+          ? this.items.get(f.id)
+          : [...this.items.values()].find(
+              (x) =>
+                x.sender === this.room.role &&
+                x.state === "active" &&
+                this.sources.has(x.id),
+            );
+        if (!t || t.state !== "active" || !this.sources.has(t.id)) return;
+        const flight = (this.flight = f ?? {
+          id: t.id,
+          next: t.offset,
+          ends: [],
+          stale: false,
+        });
+        if (flight.next >= t.size) {
+          // Everything is sent: ask for verification once every block is confirmed.
+          if (flight.ends.length || t.offset !== t.size) return;
+          flight.ends.push(t.size);
+          this.post({ op: "finish", id: t.id });
+          return;
         }
-        c.send(data.slice(n, n + frame));
+        const start = flight.next;
+        const data = await this.sources
+          .get(t.id)!
+          .slice(start, start + BLOCK)
+          .arrayBuffer();
+        // Receipts may have changed the flight while the file was being read.
+        if (this.flight !== flight || flight.next !== start) continue;
+        if (flight.stale || t.state !== "active") continue;
+        if (this.channel !== c || c.readyState !== "open") return;
+        flight.next = start + data.byteLength;
+        flight.ends.push(flight.next);
+        this.post({
+          op: "block",
+          id: t.id,
+          offset: start,
+          length: data.byteLength,
+        });
+        const frame = Math.min(16384, this.pc?.sctp?.maxMessageSize || 16384);
+        for (let n = 0; n < data.byteLength; n += frame) {
+          while (c.bufferedAmount > HIGH_WATER) {
+            if (c.readyState !== "open") throw Error("Disconnected.");
+            await drained(c);
+          }
+          c.send(data.slice(n, n + frame));
+        }
       }
     } catch (e) {
       // A channel that closed mid-block reconnects and resumes by itself, so its send error is not news.
@@ -649,7 +760,7 @@ export class Remote {
     c?.close();
     p?.close();
     this.block = undefined;
-    this.ack = undefined;
+    this.flight = undefined;
     this.pendingIce = [];
     this.publish();
   }
@@ -657,6 +768,8 @@ export class Remote {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.retry);
+    if (typeof document !== "undefined")
+      document.removeEventListener("visibilitychange", this.onVisible);
     this.socket.disconnect();
     this.reset();
     if (this.sink) {
