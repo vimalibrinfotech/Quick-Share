@@ -2,7 +2,9 @@ import { startLocal } from "./local.mjs";
 import { startRemote } from "./remote.mjs";
 import { limit } from "./util.mjs";
 const e = process.env;
-const remote = e.VIMALSHARE_MODE === "remote";
+// Settings use VELORA_*; the older VIMALSHARE_* names still work.
+const env = (name) => e["VELORA_" + name] ?? e["VIMALSHARE_" + name];
+const remote = env("MODE") === "remote";
 const port = limit(e.PORT, remote ? 4243 : 4242, 1, 65535);
 const service = remote
   ? await startRemote({
@@ -18,15 +20,15 @@ const service = remote
     })
   : await startLocal({
       port,
-      data: e.VIMALSHARE_DATA,
-      destination: e.VIMALSHARE_DOWNLOADS,
-      name: e.VIMALSHARE_NAME,
+      data: env("DATA"),
+      destination: env("DOWNLOADS"),
+      name: env("NAME"),
       chunkSize: e.CHUNK_BYTES,
       remoteUrl: e.PUBLIC_ORIGIN,
     });
 console.log(
   remote
-    ? "VimalShare remote service listening on port " + port
+    ? "Velora remote service listening on port " + port
     : "Open this private host dashboard on your laptop:\n" + service.hostUrl,
 );
 for (const sig of ["SIGINT", "SIGTERM"])

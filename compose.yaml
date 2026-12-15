@@ -2,7 +2,7 @@ services:
   web:
     build: .
     environment:
-      VIMALSHARE_MODE: remote
+      VELORA_MODE: remote
       PORT: 4243
       PUBLIC_ORIGIN: https://${DROP_DOMAIN:?Set DROP_DOMAIN}
       REDIS_URL: redis://redis:6379

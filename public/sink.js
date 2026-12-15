@@ -5,7 +5,7 @@ self.onmessage = async ({ data }) => {
     if (data.op === "open") {
       if (!/^[a-f0-9-]{36}$/.test(data.id)) throw Error("Invalid transfer ID.");
       const root = await navigator.storage.getDirectory();
-      const file = await root.getFileHandle("vimalshare-" + data.id, {
+      const file = await root.getFileHandle("velora-" + data.id, {
         create: true,
       });
       handle = await file.createSyncAccessHandle();

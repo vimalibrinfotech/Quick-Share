@@ -25,9 +25,9 @@ else {
       service = await startLocal({
         webRoot: path.join(base, "out"),
         port: Number(process.env.PORT || 4242),
-        data: process.env.VIMALSHARE_DATA,
-        destination: process.env.VIMALSHARE_DOWNLOADS,
-        name: process.env.VIMALSHARE_NAME,
+        data: process.env.VELORA_DATA ?? process.env.VIMALSHARE_DATA,
+        destination: process.env.VELORA_DOWNLOADS ?? process.env.VIMALSHARE_DOWNLOADS,
+        name: process.env.VELORA_NAME ?? process.env.VIMALSHARE_NAME,
         chunkSize: process.env.CHUNK_BYTES,
         remoteUrl: process.env.PUBLIC_ORIGIN || "https://vimalshare.online",
         pickFolder: async () => {
@@ -42,11 +42,11 @@ else {
           .createFromPath(path.join(base, "icon.png"))
           .resize({ width: 24, height: 24 }),
       );
-      tray.setToolTip("VimalShare");
+      tray.setToolTip("Velora");
       tray.setContextMenu(
         Menu.buildFromTemplate([
           {
-            label: "Open VimalShare",
+            label: "Open Velora",
             click: () => shell.openExternal(service.hostUrl),
           },
           { label: "Quit", role: "quit" },
@@ -56,7 +56,7 @@ else {
       await shell.openExternal(service.hostUrl);
     })
     .catch((e) => {
-      dialog.showErrorBox("VimalShare could not start", e.message);
+      dialog.showErrorBox("Velora could not start", e.message);
       app.quit();
     });
   app.on("will-quit", () => {

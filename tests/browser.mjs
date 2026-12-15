@@ -25,7 +25,7 @@ async function page(pipe = false) {
   );
   // Send file blocks through the server pipe even though the local route is direct.
   if (pipe)
-    await c.addInitScript(() => localStorage.setItem("vimalshare-pipe", "always"));
+    await c.addInitScript(() => localStorage.setItem("velora-pipe", "always"));
   return c.newPage();
 }
 async function select(p, name, bytes) {
@@ -134,7 +134,7 @@ try {
       await a.getByRole("button", { name: "Allow", exact: true }).click();
     } else {
       const url = await a.evaluate(
-        () => JSON.parse(sessionStorage.getItem("vimalshare-room")).url,
+        () => JSON.parse(sessionStorage.getItem("velora-room")).url,
       );
       await b.goto(url);
     }

@@ -127,7 +127,7 @@ export async function harness(t, { pipe = "" } = {}) {
     exports,
     require: (name) => modules[name],
     sessionStorage: storage,
-    localStorage: { getItem: (k) => (k === "vimalshare-pipe" ? pipe : null) },
+    localStorage: { getItem: (k) => (k === "velora-pipe" ? pipe : null) },
     location: { href: "http://127.0.0.1:4243/" },
     WebSocket,
     URL,

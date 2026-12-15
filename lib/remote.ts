@@ -47,7 +47,7 @@ function pipeMode() {
   try {
     return typeof localStorage === "undefined"
       ? ""
-      : localStorage.getItem("vimalshare-pipe") || "";
+      : localStorage.getItem("velora-pipe") || "";
   } catch {
     return "";
   }
@@ -61,9 +61,9 @@ const uuidText = (b: Uint8Array) => {
 // Verification gives up after this long without progress, then retries over a fresh connection.
 const STALL_MS = 30_000;
 const storageKey = (room: Room) =>
-  "vimalshare-transfers-" + room.token.slice(0, 20);
+  "velora-transfers-" + room.token.slice(0, 20);
 async function fileHandle(id: string) {
-  return (await navigator.storage.getDirectory()).getFileHandle("vimalshare-" + id);
+  return (await navigator.storage.getDirectory()).getFileHandle("velora-" + id);
 }
 
 // Resolves when the channel's send queue falls to its low-water mark. Waiting on the event, not

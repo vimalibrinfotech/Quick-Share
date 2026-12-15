@@ -23,7 +23,7 @@ export async function startRemote(opts = {}) {
     : null;
   if (redis) await redis.connect();
   const memory = new Map(),
-    key = (k) => "vimalshare:" + k;
+    key = (k) => "velora:" + k;
   const get = async (k) => {
     if (redis) return redis.get(key(k));
     const v = memory.get(k);

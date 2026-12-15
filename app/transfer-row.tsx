@@ -123,8 +123,8 @@ export default function TransferRow({
   let recoveryHint = "";
   if (active && !remote) {
     if (needsSource) recoveryHint = "Choose the same file on this device to continue from the saved position.";
-    else if (waiting && incoming) recoveryHint = "Reopen VimalShare on the sending device and reconnect it to the same network.";
-    else if (!incoming && me !== "host") recoveryHint = "Keep VimalShare open while sending. If Android suspends this tab, reopen it to continue.";
+    else if (waiting && incoming) recoveryHint = "Reopen Velora on the sending device and reconnect it to the same network.";
+    else if (!incoming && me !== "host") recoveryHint = "Keep Velora open while sending. If Android suspends this tab, reopen it to continue.";
   }
   return (
     <article className="history-row stack">

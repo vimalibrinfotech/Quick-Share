@@ -42,6 +42,7 @@ import {
   type JoinRequest,
 } from "../lib/client";
 import { boot, type Room } from "../lib/boot";
+import { migrateKeys } from "../lib/storage";
 import { Nearby } from "../lib/nearby";
 import { Remote } from "../lib/remote";
 import { Scanner } from "./scanner";
@@ -104,7 +105,8 @@ export default function Page() {
   }
   useEffect(() => {
     let alive = true;
-    const pref = localStorage.getItem("vimalshare-theme");
+    migrateKeys();
+    const pref = localStorage.getItem("velora-theme");
     setDark(
       pref
         ? pref === "dark"
@@ -190,7 +192,7 @@ export default function Page() {
     setInvite(undefined);
     // Update storage without replacing `room`: a new room object would rebuild the connection.
     sessionStorage.setItem(
-      "vimalshare-room",
+      "velora-room",
       JSON.stringify({ token: room.token, role: room.role, joined: true }),
     );
   }, [room, isRemote, online]);
@@ -233,13 +235,13 @@ export default function Page() {
   );
   async function createRoom() {
     const r = await request<Room>("/api/rooms", "", {});
-    sessionStorage.setItem("vimalshare-room", JSON.stringify(r));
+    sessionStorage.setItem("velora-room", JSON.stringify(r));
     setRoom(r);
   }
   async function endRoom() {
     remote.current?.dispose();
     await remote.current?.clear();
-    sessionStorage.removeItem("vimalshare-room");
+    sessionStorage.removeItem("velora-room");
     setRoom(undefined);
     setItems([]);
     setInvite(undefined);
@@ -252,7 +254,7 @@ export default function Page() {
     const next = await request<Invite>("/api/rooms/renew", room.token, {});
     // Update storage without replacing `room`: a new room object would rebuild the connection.
     sessionStorage.setItem(
-      "vimalshare-room",
+      "velora-room",
       JSON.stringify({ ...room, ...next }),
     );
     setInvite(next);
@@ -284,10 +286,10 @@ export default function Page() {
           setJoinCode("");
           if (isRemote) {
             const joined: Room = { token: s.token, role: "guest" };
-            sessionStorage.setItem("vimalshare-room", JSON.stringify(joined));
+            sessionStorage.setItem("velora-room", JSON.stringify(joined));
             setRoom(joined);
           } else {
-            sessionStorage.setItem("vimalshare-local", s.token);
+            sessionStorage.setItem("velora-local", s.token);
             setToken(s.token);
           }
           return;
@@ -431,11 +433,11 @@ export default function Page() {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <a className="brand" href="/" aria-label="VimalShare home">
+        <a className="brand" href="/" aria-label="Velora home">
           <span className="brand-mark">
             <ScanLine />
           </span>
-          VimalShare
+          Velora
         </a>
         <nav aria-label="Main navigation">
           {[
@@ -467,15 +469,15 @@ export default function Page() {
       </aside>
       <main className="main">
         <header className="topbar">
-          <a className="brand topbar-brand" href="/" aria-label="VimalShare home">
+          <a className="brand topbar-brand" href="/" aria-label="Velora home">
             <span className="brand-mark">
               <ScanLine />
             </span>
-            <span className="brand-name">VimalShare</span>
+            <span className="brand-name">Velora</span>
           </a>
           <span className="row crumb">
             <Radio size={16} />
-            VimalShare <ChevronRight size={14} />
+            Velora <ChevronRight size={14} />
             {tab}
           </span>
           <div className="row topbar-actions">
@@ -500,7 +502,7 @@ export default function Page() {
               aria-label="Toggle theme"
               onClick={() => {
                 setDark(!dark);
-                localStorage.setItem("vimalshare-theme", dark ? "light" : "dark");
+                localStorage.setItem("velora-theme", dark ? "light" : "dark");
               }}
             >
               {dark ? <Sun /> : <Moon />}
@@ -520,7 +522,7 @@ export default function Page() {
               {tab === "Workspace"
                 ? isRemote
                   ? nearbyHelp
-                    ? "Share offline at full Wi-Fi speed with the VimalShare laptop app."
+                    ? "Share offline at full Wi-Fi speed with the Velora laptop app."
                     : "Share a private link to send files across networks."
                   : "Pair your devices and share files over local Wi-Fi."
                 : tab === "Transfers"
@@ -593,7 +595,7 @@ export default function Page() {
                       if (cfg?.remoteUrl) location.assign(cfg.remoteUrl);
                       else
                         setNote(
-                          "Open your deployed VimalShare HTTPS site to send across cities. Set PUBLIC_ORIGIN on the laptop to link it here.",
+                          "Open your deployed Velora HTTPS site to send across cities. Set PUBLIC_ORIGIN on the laptop to link it here.",
                         );
                     }
                   }}
@@ -634,7 +636,7 @@ export default function Page() {
                   </small>
                   <ol className="nearby-steps">
                     <li>
-                      <strong>Install and open VimalShare on the laptop.</strong>{" "}
+                      <strong>Install and open Velora on the laptop.</strong>{" "}
                       If Windows SmartScreen warns, choose More info → Run
                       anyway, and allow private networks when the firewall
                       asks. On Linux, make the AppImage executable and open
@@ -1078,7 +1080,7 @@ export default function Page() {
                 <p>
                   {isRemote
                     ? "Both peers must stay online. Relay traffic uses internet data."
-                    : "Use a trusted Wi-Fi network. Connect both devices to the same hotspot and allow VimalShare through the laptop firewall on the private network."}
+                    : "Use a trusted Wi-Fi network. Connect both devices to the same hotspot and allow Velora through the laptop firewall on the private network."}
                 </p>
               </div>
               {!isRemote && (

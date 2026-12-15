@@ -5,7 +5,7 @@ interface Detector {
 }
 export function Scanner({ close }: { close: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
-  const [message, set] = useState("Point the camera at a VimalShare pairing code.");
+  const [message, set] = useState("Point the camera at a Velora pairing code.");
   const [link, setLink] = useState("");
   // Hides the empty video box when no camera can be used.
   const [noCamera, setNoCamera] = useState(false);
@@ -22,7 +22,7 @@ export function Scanner({ close }: { close: () => void }) {
       location.assign(u.href);
       if (u.origin === location.origin) location.reload();
     } catch {
-      set("Use a complete VimalShare pairing link.");
+      set("Use a complete Velora pairing link.");
     }
   }
   useEffect(() => {

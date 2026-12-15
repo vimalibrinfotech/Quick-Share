@@ -9,7 +9,7 @@ import { safeName } from "../server/util.mjs";
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 test("a Nearby offer can be accepted before hashing while the final digest still covers every byte", async (t) => {
-  const h = await harness({ listen: process.env.VIMALSHARE_TEST_TRANSPORT === "tcp" });
+  const h = await harness({ listen: process.env.VELORA_TEST_TRANSPORT === "tcp" });
   t.after(h.cleanup);
   const phone = await h.join();
   const content = Buffer.from("nearby transfer with a late checksum");
@@ -31,7 +31,7 @@ test("a Nearby offer can be accepted before hashing while the final digest still
       method: "PUT",
       headers: {
         "content-type": "application/octet-stream",
-        ...(sha256 ? { "x-vimalshare-sha256": sha256 } : {}),
+        ...(sha256 ? { "x-velora-sha256": sha256 } : {}),
       },
       body: bytes,
     });
@@ -69,7 +69,7 @@ test("streaming SHA-256 matches Node across padding and read boundaries", async 
   assert.equal(safeName("../../CON.txt"), "_CON.txt");
 });
 test("two hotspot guests can share a file using a recipient-scoped download cookie", async (t) => {
-  const h = await harness({ listen: process.env.VIMALSHARE_TEST_TRANSPORT === "tcp" });
+  const h = await harness({ listen: process.env.VELORA_TEST_TRANSPORT === "tcp" });
   t.after(h.cleanup);
   const sender = await h.join();
   const receiver = await h.join();
@@ -99,7 +99,7 @@ test("two hotspot guests can share a file using a recipient-scoped download cook
 });
 
 test("local invites expire and the host can pair a device with a fresh QR", async (t) => {
-  const h = await harness({ listen: process.env.VIMALSHARE_TEST_TRANSPORT === "tcp" });
+  const h = await harness({ listen: process.env.VELORA_TEST_TRANSPORT === "tcp" });
   t.after(h.cleanup);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const issued = await h.call("/api/invite", h.hostToken, {});
@@ -110,7 +110,7 @@ test("local invites expire and the host can pair a device with a fresh QR", asyn
   assert.equal((await h.call("/api/state", peer.token)).body.device, peer.device);
 });
 test("private one-use invite, receiver approval, interrupted retry, digest and range downloads", async (t) => {
-  const h = await harness({listen:process.env.VIMALSHARE_TEST_TRANSPORT==="tcp"});
+  const h = await harness({listen:process.env.VELORA_TEST_TRANSPORT==="tcp"});
   t.after(h.cleanup);
   const a = await h.join(),
     other = await h.join();
@@ -223,7 +223,7 @@ test("private one-use invite, receiver approval, interrupted retry, digest and r
   );
 });
 test("Nearby join codes need host approval, expire, are single use and rate limited", async (t) => {
-  const listen = process.env.VIMALSHARE_TEST_TRANSPORT === "tcp";
+  const listen = process.env.VELORA_TEST_TRANSPORT === "tcp";
   const h = await harness({ listen });
   t.after(h.cleanup);
   const invite = async () => (await h.call("/api/invite", h.hostToken, {})).body;
@@ -283,4 +283,22 @@ test("Nearby join codes need host approval, expire, are single use and rate limi
   for (let i = 0; i < 20; i++)
     assert.equal((await limited.call("/api/join-code", "", { code: "000000" })).r.status, 403);
   assert.equal((await limited.call("/api/join-code", "", { code: "000000" })).r.status, 429);
+});
+
+test("the old VimalShare data folder moves to .velora once and keeps its contents", async (t) => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { existsSync } = await import("node:fs");
+  const os = await import("node:os");
+  const { dataDir } = await import("../server/local.mjs");
+  const home = await mkdtemp(path.join(os.tmpdir(), "velora-home-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(path.join(home, ".vimalshare"));
+  await writeFile(path.join(home, ".vimalshare", "devices.json"), '{"phone":1}');
+  assert.equal(dataDir(home), path.join(home, ".velora"));
+  assert.equal(existsSync(path.join(home, ".vimalshare")), false);
+  assert.equal(await readFile(path.join(home, ".velora", "devices.json"), "utf8"), '{"phone":1}');
+  // Once moved, an old folder that appears later is left alone.
+  await mkdir(path.join(home, ".vimalshare"));
+  assert.equal(dataDir(home), path.join(home, ".velora"));
+  assert.equal(existsSync(path.join(home, ".vimalshare")), true);
 });

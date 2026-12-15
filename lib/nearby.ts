@@ -250,7 +250,7 @@ export class Nearby {
             method: "PUT",
             headers: {
               "content-type": "application/octet-stream",
-              ...(source.digest && !t.expected ? { "x-vimalshare-sha256": source.digest } : {}),
+              ...(source.digest && !t.expected ? { "x-velora-sha256": source.digest } : {}),
             },
             body: data,
           },

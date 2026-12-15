@@ -11,7 +11,7 @@ async function initialize(): Promise<Boot> {
   const cfg = await request<Config>("/api/config"),
     frag = new URLSearchParams(location.hash.slice(1));
   if (cfg.mode === "remote") void expireTemps().catch(() => {});
-  let token = sessionStorage.getItem("vimalshare-local") || "",
+  let token = sessionStorage.getItem("velora-local") || "",
     room: Room | undefined;
   const clear = () =>
     history.replaceState(null, "", location.pathname + location.search);
@@ -19,7 +19,7 @@ async function initialize(): Promise<Boot> {
     if (cfg.mode === "nearby") {
       if (frag.has("host")) {
         token = frag.get("host")!;
-        sessionStorage.setItem("vimalshare-local", token);
+        sessionStorage.setItem("velora-local", token);
         clear();
       }
       if (frag.has("join")) {
@@ -30,18 +30,18 @@ async function initialize(): Promise<Boot> {
           name: deviceName(),
         });
         token = d.token;
-        sessionStorage.setItem("vimalshare-local", token);
+        sessionStorage.setItem("velora-local", token);
         clear();
       }
     } else if (frag.has("remote")) {
       room = await request<Room>("/api/rooms/join", "", {
         invite: frag.get("remote"),
       });
-      sessionStorage.setItem("vimalshare-room", JSON.stringify(room));
+      sessionStorage.setItem("velora-room", JSON.stringify(room));
       clear();
     } else
       room =
-        JSON.parse(sessionStorage.getItem("vimalshare-room") || "null") ||
+        JSON.parse(sessionStorage.getItem("velora-room") || "null") ||
         undefined;
     return { cfg, token, room };
   } catch (e) {

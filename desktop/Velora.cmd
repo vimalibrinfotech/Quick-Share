@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 if exist "node.exe" goto launch
-echo VimalShare needs its private Node.js runtime for the first launch.
+echo Velora needs its private Node.js runtime for the first launch.
 echo The download comes from nodejs.org. Later nearby transfers work offline.
 choice /M "Download the runtime now"
 if errorlevel 2 exit /b 1

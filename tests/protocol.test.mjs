@@ -53,7 +53,7 @@ test("remote binary protocol waits for approval, pauses, reconnects and verifies
     assert.ok(item.completedAt >= item.startedAt);
     assert.equal(sender.items.get(item.id).startedAt, item.startedAt);
     assert.equal(sender.items.get(item.id).completedAt, item.completedAt);
-    assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+    assert.deepEqual(files.get("velora-" + item.id).bytes, bytes);
   }
   assert.deepEqual(errors, []);
   assert.ok(seen.deepest > 1, "the sender keeps several blocks in flight");
@@ -76,7 +76,7 @@ test("the server pipe carries encrypted blocks, rejects altered ones and falls b
     };
     await b.action(item, "accept");
     await wait(() => a.items.get(item.id).state === "verified");
-    assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+    assert.deepEqual(files.get("velora-" + item.id).bytes, bytes);
     assert.equal(seen.channelFrames, 0, "no file bytes on the DataChannel");
     assert.ok(pipes.frames >= 9, "every block went through the pipe");
     assert.equal(plainSeen, false, "pipe frames are encrypted");
@@ -98,7 +98,7 @@ test("the server pipe carries encrypted blocks, rejects altered ones and falls b
     assert.equal(altered, true);
     assert.equal(a.pipeReady, false, "the receiver dropped the pipe");
     assert.ok(seen.channelFrames > 0, "the DataChannel finished the file");
-    assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+    assert.deepEqual(files.get("velora-" + item.id).bytes, bytes);
   }
 
   // 3. A pipe that breaks mid-transfer: the sender continues on the DataChannel,
@@ -121,7 +121,7 @@ test("the server pipe carries encrypted blocks, rejects altered ones and falls b
     await b.action(item, "accept");
     await wait(() => a.items.get(item.id).state === "verified", 30000);
     assert.equal(broken, true);
-    assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+    assert.deepEqual(files.get("velora-" + item.id).bytes, bytes);
     await wait(() => a.pipeReady && b.pipeReady, 5000);
   }
   assert.deepEqual(errors, []);
@@ -136,7 +136,7 @@ test("a relayed route seen by only one side still opens the pipe on both", async
   const { bytes, item } = await offer(h, b, a, "guest-to-owner.bin", 3_000_000);
   await a.action(item, "accept");
   await wait(() => b.items.get(item.id).state === "verified");
-  assert.deepEqual(files.get("vimalshare-" + item.id).bytes, bytes);
+  assert.deepEqual(files.get("velora-" + item.id).bytes, bytes);
   assert.equal(seen.channelFrames, 0, "no file bytes on the DataChannel");
   assert.deepEqual(errors, []);
 });

@@ -17,7 +17,7 @@ async function waitForPartial(file, size) {
 }
 
 test("durable byte offsets survive restart and concurrent requests do not append twice", async (t) => {
-  const top = await mkdtemp(path.join(os.tmpdir(), "vimalshare-recovery-"));
+  const top = await mkdtemp(path.join(os.tmpdir(), "velora-recovery-"));
   t.after(() => rm(top, { recursive: true, force: true }));
   const folder = path.join(top, "receive"),
     create = () =>
@@ -104,7 +104,7 @@ test("durable byte offsets survive restart and concurrent requests do not append
 });
 
 test("an abandoned upload releases its lock on inactivity or recipient cancellation", { timeout: 4000 }, async (t) => {
-  const top = await mkdtemp(path.join(os.tmpdir(), "vimalshare-idle-"));
+  const top = await mkdtemp(path.join(os.tmpdir(), "velora-idle-"));
   t.after(() => rm(top, { recursive: true, force: true }));
   const inbox = new Inbox(path.join(top, "state"), path.join(top, "downloads"), 1024, 1024, () => {}, 100);
   const offer = inbox.offer("phone", "host", { name: "idle.bin", size: 4, expected: hash("abcd") });

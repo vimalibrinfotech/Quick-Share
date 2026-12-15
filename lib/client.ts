@@ -141,6 +141,6 @@ export function deviceName() {
 // name, so these "latest" links always serve the newest GitHub Release.
 export const RELEASES = "https://github.com/vimalibrinfotech/Quick-Share/releases";
 export const DOWNLOAD_WINDOWS =
-  RELEASES + "/latest/download/VimalShare-Setup-x64.exe";
+  RELEASES + "/latest/download/Velora-Setup-x64.exe";
 export const DOWNLOAD_LINUX =
-  RELEASES + "/latest/download/VimalShare-x86_64.AppImage";
+  RELEASES + "/latest/download/Velora-x86_64.AppImage";

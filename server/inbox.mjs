@@ -126,7 +126,7 @@ export class Inbox {
         const disk = await statfs(folder);
         if (disk.bavail * disk.bsize < t.size)
           fail(507, "Not enough disk space.");
-        t.partial = path.join(folder, ".vimalshare-" + t.id + ".part");
+        t.partial = path.join(folder, ".velora-" + t.id + ".part");
         t.location = folder;
         const file = await open(t.partial, "wx", 0o600);
         await file.close();

@@ -22,7 +22,7 @@ async function pickFolder() {
         await run("zenity", [
           "--file-selection",
           "--directory",
-          "--title=VimalShare receive folder",
+          "--title=Velora receive folder",
         ])
       ).stdout.trim() || null
     );
@@ -30,7 +30,7 @@ async function pickFolder() {
     if (e.code === 1) return null;
     throw Object.assign(
       Error(
-        "Install zenity to use the folder picker, or set VIMALSHARE_DOWNLOADS.",
+        "Install zenity to use the folder picker, or set VELORA_DOWNLOADS.",
       ),
       { status: 409 },
     );
@@ -39,15 +39,15 @@ async function pickFolder() {
 const service = await startLocal({
   webRoot: path.join(base, "out"),
   port: Number(process.env.PORT || 4242),
-  data: process.env.VIMALSHARE_DATA,
-  destination: process.env.VIMALSHARE_DOWNLOADS,
-  name: process.env.VIMALSHARE_NAME,
+  data: process.env.VELORA_DATA ?? process.env.VIMALSHARE_DATA,
+  destination: process.env.VELORA_DOWNLOADS ?? process.env.VIMALSHARE_DOWNLOADS,
+  name: process.env.VELORA_NAME ?? process.env.VIMALSHARE_NAME,
   chunkSize: process.env.CHUNK_BYTES,
   remoteUrl: process.env.PUBLIC_ORIGIN || "https://vimalshare.online",
   pickFolder,
 });
 console.log(
-  "VimalShare is running. Open this private URL on the laptop:\n" +
+  "Velora is running. Open this private URL on the laptop:\n" +
     service.hostUrl +
     "\nPress Ctrl+C to quit.",
 );

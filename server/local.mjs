@@ -2,6 +2,7 @@ import { Server } from "socket.io";
 import { randomInt } from "node:crypto";
 import path from "node:path";
 import os from "node:os";
+import { existsSync, renameSync } from "node:fs";
 import { Inbox } from "./inbox.mjs";
 import { createWebServer, listen } from "./http.mjs";
 import {
@@ -20,8 +21,22 @@ import {
   readJSON,
 } from "./util.mjs";
 
+// The app was called VimalShare: move its private data folder to the new name once, so paired
+// devices and unfinished transfers carry over. If the move fails, keep using the old folder.
+export function dataDir(home = os.homedir()) {
+  const current = path.join(home, ".velora"),
+    old = path.join(home, ".vimalshare");
+  if (!existsSync(current) && existsSync(old))
+    try {
+      renameSync(old, current);
+    } catch {
+      return old;
+    }
+  return current;
+}
+
 export async function startLocal(options = {}) {
-  const data = options.data || path.join(os.homedir(), ".vimalshare");
+  const data = options.data || dataDir();
   const deviceFile = path.join(data, "devices.json"),
     settingsFile = path.join(data, "settings.json");
   const settings = readJSON(settingsFile, {});
@@ -42,7 +57,7 @@ export async function startLocal(options = {}) {
     path.join(data, "transfers"),
     options.destination ||
       settings.destination ||
-      path.join(os.homedir(), "Downloads", "VimalShare"),
+      path.join(os.homedir(), "Downloads", "Velora"),
     maxSize,
     maxChunkSize,
     (t) => {
@@ -351,7 +366,7 @@ export async function startLocal(options = {}) {
             Number(url.searchParams.get("offset") ?? NaN),
             Number(req.headers["content-length"]),
             req,
-            req.headers["x-vimalshare-sha256"],
+            req.headers["x-velora-sha256"],
           ),
         );
       }

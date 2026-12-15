@@ -18,8 +18,8 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
   release = path.join(root, "release");
-const tmp = await mkdtemp(path.join(os.tmpdir(), "vimalshare-package-")),
-  app = path.join(tmp, "VimalShare");
+const tmp = await mkdtemp(path.join(os.tmpdir(), "velora-package-")),
+  app = path.join(tmp, "Velora");
 const electron = process.argv.includes("--electron");
 async function packageDeps() {
   const seen = new Set();
@@ -76,11 +76,11 @@ try {
     await writeFile(
       path.join(app, "package.json"),
       JSON.stringify({
-        name: "vimalshare",
+        name: "velora",
         version: JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))
           .version,
         description: "Private file sharing",
-        author: "VimalShare",
+        author: "Velora",
         main: "main.cjs",
       }),
     );
@@ -110,8 +110,8 @@ try {
         : Platform.LINUX
       ).createTarget(process.platform === "win32" ? "nsis" : "AppImage"),
       config: {
-        appId: "online.vimalshare.desktop",
-        productName: "VimalShare",
+        appId: "app.velora.desktop",
+        productName: "Velora",
         electronVersion: "45.6.2",
         asar: false,
         npmRebuild: false,
@@ -121,8 +121,8 @@ try {
         ],
         directories: { output: release },
         // Fixed names keep the website's .../releases/latest/download/<name> links stable.
-        nsis: { artifactName: "VimalShare-Setup-x64.${ext}" },
-        appImage: { artifactName: "VimalShare-x86_64.${ext}" },
+        nsis: { artifactName: "Velora-Setup-x64.${ext}" },
+        appImage: { artifactName: "Velora-x86_64.${ext}" },
         linux: { icon: "icon.png", category: "Network" },
       },
     });
@@ -136,18 +136,18 @@ try {
     );
     if (process.platform === "linux") {
       const batch = await readFile(
-        path.join(root, "desktop/VimalShare.cmd"),
+        path.join(root, "desktop/Velora.cmd"),
         "utf8",
       );
       await writeFile(
-        path.join(app, "VimalShare.cmd"),
+        path.join(app, "Velora.cmd"),
         batch.replace(/\r?\n/g, "\r\n"),
       );
-      const archive = "VimalShare-windows-x64.zip";
-      execFileSync("zip", ["-qr", archive, "VimalShare"], { cwd: tmp, stdio: "inherit" });
+      const archive = "Velora-windows-x64.zip";
+      execFileSync("zip", ["-qr", archive, "Velora"], { cwd: tmp, stdio: "inherit" });
       await copyFile(path.join(tmp, archive), path.join(release, archive + ".partial"));
       await rename(path.join(release, archive + ".partial"), path.join(release, archive));
-      await rm(path.join(app, "VimalShare.cmd"));
+      await rm(path.join(app, "Velora.cmd"));
     }
     if (process.platform !== "linux") throw Error("Use --electron on Windows.");
     await copyFile(process.execPath, path.join(app, "node"));
@@ -162,15 +162,15 @@ try {
       );
     });
     await writeFile(
-      path.join(app, "VimalShare"),
+      path.join(app, "Velora"),
       '#!/bin/sh\ncd -- "$(dirname -- "$0")" || exit 1\nexec ./node --env-file-if-exists=.env ./launch.mjs\n',
       { mode: 0o755 },
     );
-    const archive = path.join(release, "VimalShare-linux-" + process.arch + ".tar.gz");
-    execFileSync("tar", ["-czf", archive + ".partial", "-C", tmp, "VimalShare"], { stdio: "inherit" });
+    const archive = path.join(release, "Velora-linux-" + process.arch + ".tar.gz");
+    execFileSync("tar", ["-czf", archive + ".partial", "-C", tmp, "Velora"], { stdio: "inherit" });
     await rename(archive + ".partial", archive);
     const sums = [];
-    for (const name of [path.basename(archive), "VimalShare-windows-x64.zip"]) {
+    for (const name of [path.basename(archive), "Velora-windows-x64.zip"]) {
       const digest = createHash("sha256");
       for await (const chunk of createReadStream(path.join(release, name))) digest.update(chunk);
       sums.push(digest.digest("hex") + "  " + name);

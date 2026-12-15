@@ -28,10 +28,10 @@ jobs:
       - run: node scripts/package-desktop.mjs --electron
       - uses: actions/upload-artifact@v4
         with:
-          name: VimalShare-${{ matrix.os }}
+          name: Velora-${{ matrix.os }}
           path: |
-            release/VimalShare-Setup-x64.exe
-            release/VimalShare-x86_64.AppImage
+            release/Velora-Setup-x64.exe
+            release/Velora-x86_64.AppImage
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -54,12 +54,12 @@ jobs:
           merge-multiple: true
       - name: Write checksums
         working-directory: dist
-        run: sha256sum VimalShare-Setup-x64.exe VimalShare-x86_64.AppImage > SHA256SUMS
+        run: sha256sum Velora-Setup-x64.exe Velora-x86_64.AppImage > SHA256SUMS
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY"
-          --title "VimalShare $GITHUB_REF_NAME"
+          --title "Velora $GITHUB_REF_NAME"
           --generate-notes

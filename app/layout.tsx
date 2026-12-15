@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./style.css";
 
 export const metadata: Metadata = {
-  title: "VimalShare — File sharing",
+  title: "Velora — File sharing",
   description: "Share files over your personal hotspot or by private link.",
   referrer: "no-referrer",
 };

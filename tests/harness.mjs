@@ -4,8 +4,8 @@ import path from "node:path";
 import { startLocal } from "../server/local.mjs";
 import { inject } from "./inject.mjs";
 export async function harness(opts = {}) {
-  const memory = opts.listen === false || process.env.VIMALSHARE_TEST_TRANSPORT === "memory";
-  const root = await mkdtemp(path.join(os.tmpdir(), "vimalshare-test-"));
+  const memory = opts.listen === false || process.env.VELORA_TEST_TRANSPORT === "memory";
+  const root = await mkdtemp(path.join(os.tmpdir(), "velora-test-"));
   const destination = path.join(root, "downloads"),
     data = path.join(root, "metadata");
   const service = await startLocal({

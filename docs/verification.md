@@ -1,4 +1,4 @@
-# VimalShare verification
+# Velora verification
 
 Test host: Linux x64, Node.js 24.16.0. Last checked December 10, 2026.
 
@@ -40,13 +40,13 @@ BENCH_SIZES=100000000 CHUNK_BYTES=262144 npm run bench
 BENCH_SIZES=1000000000,2000000000,5000000000,10000000000,20000000000 CHUNK_BYTES=4194304 npm run bench
 ```
 
-Set `VIMALSHARE_TEST_TRANSPORT=memory` to reproduce the in-process transport. On Windows PowerShell, set each variable with `$env:CHUNK_BYTES = '262144'` or the corresponding name before running `npm run bench`.
+Set `VELORA_TEST_TRANSPORT=memory` to reproduce the in-process transport. On Windows PowerShell, set each variable with `$env:CHUNK_BYTES = '262144'` or the corresponding name before running `npm run bench`.
 
 Run `node tests/large-digest.mjs` to compare the shipped browser checksum function against Node crypto on a 5,000,000,003-byte sparse file. The fixture places data around the 32-bit boundaries. It supplies disk-backed slices up to 1 MiB each and removes the file after the check.
 
 ## Device and network acceptance tests
 
-On December 11, 2026, an Android phone received a 2.8 GB file over Nearby from a PC connected by Ethernet to the same router. VimalShare confirmed the saved copy's SHA-256 checksum at 11:44:33 AM IST. The time from acceptance through verification was 8 min 21 sec, including staging on the PC, downloading to the phone and verifying the saved copy.
+On December 11, 2026, an Android phone received a 2.8 GB file over Nearby from a PC connected by Ethernet to the same router. Velora confirmed the saved copy's SHA-256 checksum at 11:44:33 AM IST. The time from acceptance through verification was 8 min 21 sec, including staging on the PC, downloading to the phone and verifying the saved copy.
 
 On December 11, 2026, the PC received 2,767,989,821 bytes (2.8 GB) from the phone and verified the matching SHA-256 checksum at 11:57:46 AM IST. Acceptance through verification took 8 min 57 sec. The completion record shows the final byte count and checksum. Confirming the Wi-Fi resume test also requires observing the same transfer continue from its saved offset after reconnecting.
 

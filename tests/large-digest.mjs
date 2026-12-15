@@ -8,13 +8,13 @@ import { digestFile } from "../public/digest.js";
 
 // Exercise file offsets above 32 bits with the same slice interface as the browser worker.
 const size = 5_000_000_003;
-const directory = await mkdtemp(path.join(tmpdir(), "vimalshare-large-digest-"));
+const directory = await mkdtemp(path.join(tmpdir(), "velora-large-digest-"));
 const filename = path.join(directory, "source.bin");
 try {
   const file = await open(filename, "wx+", 0o600);
   try {
     await file.truncate(size);
-    const marker = Buffer.from("vimalshare");
+    const marker = Buffer.from("velora");
     for (const offset of [0, 2 ** 29 - 1, 2 ** 31 - 1, 2 ** 32 - 1, size - marker.length]) {
       await file.write(marker, 0, marker.length, offset);
     }
