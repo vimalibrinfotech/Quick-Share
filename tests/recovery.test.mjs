@@ -144,3 +144,38 @@ test("a file offered while a batch is being accepted is accepted with it", async
   assert.equal((await offer("four.jpg")).state, "offered");
   await declining;
 });
+
+test("a copy sent to everyone stays while a device may still take it, across restarts", async (t) => {
+  const top = await mkdtemp(path.join(os.tmpdir(), "velora-fanout-"));
+  t.after(() => rm(top, { recursive: true, force: true }));
+  const create = () =>
+    new Inbox(path.join(top, "state"), path.join(top, "downloads"), GiB, 1024, () => {});
+  let inbox = create();
+  const bytes = Buffer.from("one upload for the whole group");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const carrier = await inbox.fanout("phone", ["host", "tablet"], {
+    name: "group.jpg",
+    size: bytes.length,
+    expected: hash(bytes),
+  });
+  const delivery = (to) => [...inbox.items.values()].find((x) => x.via === carrier.id && x.recipient === to);
+  await inbox.action(delivery("host"), "host", "accept");
+  const shared = inbox.items.get(carrier.id);
+  await inbox.chunk(shared, "phone", 0, bytes.length, [bytes]);
+  await inbox.finish(shared, "phone", hash(bytes));
+  assert.equal(delivery("host").state, "verified");
+  assert.deepEqual(await readFile(path.join(top, "downloads", "group.jpg")), bytes);
+  // The tablet answers almost a day later; the copy is still there for it.
+  t.mock.timers.tick(23 * 3600_000);
+  await inbox.action(delivery("tablet"), "tablet", "accept");
+  assert.equal(delivery("tablet").state, "ready");
+  // A restart two hours on keeps the copy: the carrier is old, but the tablet still needs it.
+  t.mock.timers.tick(2 * 3600_000);
+  inbox = create();
+  assert.equal(delivery("tablet").via, carrier.id);
+  assert.deepEqual(await readFile(delivery("tablet").partial), bytes);
+  // Once the tablet has it, the copy is deleted.
+  await inbox.verify(delivery("tablet"), "tablet", hash(bytes));
+  assert.equal(inbox.items.get(carrier.id).state, "verified");
+  assert.ok(!(await readdir(path.join(top, "state"))).some((n) => n.endsWith(".part")));
+});

@@ -132,3 +132,43 @@ test("ids are random v4 UUIDs even on plain-HTTP pages without crypto.randomUUID
     assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.notEqual(validBatch({ id: uuid(), count: 2, bytes: 0 }), null);
 });
+
+test("files sent to everyone become one sender card, while each device sees its own copy", () => {
+  const batch = { id: ID, count: 2, bytes: 200 };
+  const up = (id, created, extra = {}) =>
+    item(id, created, { sender: "phone", recipient: "*", ...extra });
+  const to = (id, via, recipient, created, extra = {}) =>
+    item(id, created, { sender: "phone", recipient, via, ...extra });
+  const list = [
+    to("b-tablet", "b", "tablet", 4, { batch }),
+    to("b-host", "b", "host", 4, { batch }),
+    up("b", 4, { batch }),
+    up("single", 3),
+    to("single-host", "single", "host", 3),
+    to("a-tablet", "a", "tablet", 2, { batch }),
+    to("a-host", "a", "host", 2, { batch }),
+    up("a", 2, { batch }),
+    item("plain", 1, { sender: "phone", recipient: "host" }),
+  ];
+  const entries = plain(groupTransfers(list, "phone"));
+  assert.deepEqual(
+    entries.map((e) =>
+      e.kind === "fanout"
+        ? [e.key, e.carriers.map((t) => t.id).join(","), e.deliveries.map((t) => t.id).sort().join(",")]
+        : e.kind === "one"
+          ? e.t.id
+          : e.items.map((t) => t.id).join(","),
+    ),
+    [
+      ["fan:" + ID, "a,b", "a-host,a-tablet,b-host,b-tablet"],
+      ["fan:single", "single", "single-host"],
+      "plain",
+    ],
+  );
+  // On the laptop, its copies are ordinary incoming files: one batch card and one row.
+  const host = plain(groupTransfers(list.filter((t) => t.recipient === "host"), "host"));
+  assert.deepEqual(
+    host.map((e) => (e.kind === "batch" ? e.items.map((t) => t.id).join(",") : e.t.id)),
+    ["a-host,b-host", "single-host", "plain"],
+  );
+});

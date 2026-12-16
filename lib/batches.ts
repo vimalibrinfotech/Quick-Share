@@ -22,16 +22,38 @@ export function validBatch(b: unknown): Batch | null {
   return { id, count: count as number, bytes: bytes as number };
 }
 
+export type Fanout = {
+  kind: "fanout";
+  key: string;
+  batch?: Batch;
+  // The uploads (one per file) and every device's delivery of them.
+  carriers: Transfer[];
+  deliveries: Transfer[];
+};
 export type Entry =
   | { kind: "one"; t: Transfer }
-  | { kind: "batch"; key: string; batch: Batch; items: Transfer[] };
+  | { kind: "batch"; key: string; batch: Batch; items: Transfer[] }
+  | Fanout;
 
-// The transfer list as single files and batches. A batch takes the place of its newest file
-// and lists its files in the order they were sent.
-export function groupTransfers(list: Transfer[]): Entry[] {
+// The transfer list as single files, batches, and files this device sent to everyone. A group
+// takes the place of its newest file and lists its files in the order they were sent.
+export function groupTransfers(list: Transfer[], me = ""): Entry[] {
   const out: Entry[] = [];
   const groups = new Map<string, Extract<Entry, { kind: "batch" }>>();
+  const fans = new Map<string, Fanout>();
   for (const t of list) {
+    const carrier = t.recipient === "*";
+    if (carrier || (t.via && t.sender === me)) {
+      const key = "fan:" + (t.batch?.id ?? (carrier ? t.id : t.via));
+      let f = fans.get(key);
+      if (!f) {
+        f = { kind: "fanout", key, batch: t.batch, carriers: [], deliveries: [] };
+        fans.set(key, f);
+        out.push(f);
+      }
+      (carrier ? f.carriers : f.deliveries).push(t);
+      continue;
+    }
     if (!t.batch) {
       out.push({ kind: "one", t });
       continue;
@@ -46,6 +68,7 @@ export function groupTransfers(list: Transfer[]): Entry[] {
     g.items.push(t);
   }
   for (const g of groups.values()) g.items.sort((a, b) => a.created - b.created);
+  for (const f of fans.values()) f.carriers.sort((a, b) => a.created - b.created);
   return out;
 }
 

@@ -494,3 +494,92 @@ test("files sent together are accepted or declined as one request, later ones in
       201,
     );
 });
+
+test("a file sent to everyone is uploaded once and every device takes that copy", async (t) => {
+  const denied = (status) => assert.ok([403, 404].includes(status), "got " + status);
+  const h = await harness({ listen: process.env.VELORA_TEST_TRANSPORT === "tcp" });
+  t.after(h.cleanup);
+  const phone = await h.join(),
+    other = await h.join();
+  const bytes = randomBytes(5000),
+    digest = sha(bytes);
+  const toAll = (name, extra = {}) =>
+    h.call("/api/files", phone.token, { recipient: "*", name, size: bytes.length, expected: null, ...extra });
+  const state = async (token) => (await h.call("/api/state", token)).body.transfers;
+  const deliveryOf = async (token, carrier) => (await state(token)).find((x) => x.via === carrier);
+  const act = (id, token, action) => h.call("/api/files/" + id + "/action", token, { action });
+  const put = (id, offset, chunk) =>
+    h.call("/api/files/" + id + "/chunk?offset=" + offset, phone.token, undefined, {
+      method: "PUT",
+      headers: { "content-type": "application/octet-stream" },
+      body: chunk,
+    });
+
+  const sent = await toAll("trip.jpg");
+  assert.equal(sent.r.status, 201);
+  assert.equal(sent.body.recipient, "*");
+  const carrier = sent.body.id;
+  const forHost = await deliveryOf(h.hostToken, carrier),
+    forOther = await deliveryOf(other.token, carrier);
+  assert.equal(forHost.state, "offered");
+  assert.equal(forOther.state, "offered");
+  assert.equal(forHost.sender, phone.device);
+  // The sender sees its one upload and a delivery per device; a device sees only its own.
+  assert.equal((await state(phone.token)).filter((x) => x.via === carrier).length, 2);
+  assert.ok(!(await state(other.token)).some((x) => x.id === carrier || x.id === forHost.id));
+  denied((await h.call("/api/files/" + carrier + "/ticket", other.token, {})).r.status);
+
+  // Nothing is uploaded until a device says yes.
+  assert.equal((await put(carrier, 0, bytes.subarray(0, 100))).r.status, 409);
+  assert.equal((await act(forHost.id, h.hostToken, "accept")).body.state, "active");
+  // A device's delivery is not an upload of its own and cannot be paused alone.
+  assert.equal((await put(forHost.id, 0, bytes)).r.status, 403);
+  assert.equal((await act(forHost.id, h.hostToken, "pause")).r.status, 409);
+  assert.equal((await put(carrier, 0, bytes.subarray(0, 3000))).body.offset, 3000);
+  assert.equal((await deliveryOf(h.hostToken, carrier)).offset, 3000);
+  await put(carrier, 3000, bytes.subarray(3000));
+  assert.equal((await h.call("/api/files/" + carrier + "/finish", phone.token, { sha256: digest })).body.state, "ready");
+  // The laptop saves its own file; the shared copy stays for the device still to answer.
+  assert.equal((await deliveryOf(h.hostToken, carrier)).state, "verified");
+  assert.deepEqual(await readFile(path.join(h.destination, "trip.jpg")), bytes);
+  const copy = path.join(h.data, "transfers", ".velora-" + carrier + ".part");
+  assert.deepEqual(await readFile(copy), bytes);
+
+  // A device that answers later gets the file at once, from the same copy.
+  assert.equal((await act(forOther.id, other.token, "accept")).body.state, "ready");
+  const ticket = await h.call("/api/files/" + forOther.id + "/ticket", other.token, {});
+  const cookie = ticket.r.headers.get("set-cookie").split(";")[0];
+  const got = await h.send(h.base + "/api/files/" + forOther.id + "/download", { headers: { cookie } });
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), bytes);
+  // Once every device has it, the copy goes and the sender sees the file delivered.
+  assert.equal((await h.call("/api/files/" + forOther.id + "/verify", other.token, { sha256: digest })).body.state, "verified");
+  assert.equal((await state(phone.token)).find((x) => x.id === carrier).state, "verified");
+  await assert.rejects(readFile(copy), { code: "ENOENT" });
+
+  // When every device declines, nothing is uploaded and the send ends.
+  const unwanted = (await toAll("unwanted.jpg")).body.id;
+  for (const token of [h.hostToken, other.token])
+    assert.equal((await act((await deliveryOf(token, unwanted)).id, token, "cancel")).body.state, "cancelled");
+  assert.equal((await state(phone.token)).find((x) => x.id === unwanted).state, "cancelled");
+
+  // When the sender calls it off, every device's request ends too.
+  const called = (await toAll("called-off.jpg")).body.id;
+  await act((await deliveryOf(h.hostToken, called)).id, h.hostToken, "accept");
+  assert.equal((await act(called, phone.token, "cancel")).body.state, "cancelled");
+  for (const token of [h.hostToken, other.token])
+    assert.equal((await deliveryOf(token, called)).state, "cancelled");
+
+  // Files sent to everyone together: one Accept all per device, and later files follow it.
+  const batch = { id: "3f2b6c1e-8a4d-4e5f-9b7a-1c2d3e4f5a6b", count: 2, bytes: 2 * bytes.length };
+  const first = (await toAll("one.jpg", { batch })).body.id;
+  const accepted = await h.call("/api/batches/" + batch.id + "/action", h.hostToken, { action: "accept" });
+  assert.deepEqual(accepted.body.transfers.map((x) => [x.name, x.state]), [["one.jpg", "active"]]);
+  const second = (await toAll("two.jpg", { batch })).body.id;
+  assert.equal((await deliveryOf(h.hostToken, second)).state, "active");
+  assert.equal((await deliveryOf(other.token, second)).state, "offered");
+  assert.equal((await deliveryOf(other.token, first)).state, "offered");
+
+  // Each send counts once against the sender's queue, however many devices it goes to.
+  for (let i = 0; i < 170; i++)
+    assert.equal((await toAll(i + ".jpg")).r.status, 201);
+});

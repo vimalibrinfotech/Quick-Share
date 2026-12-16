@@ -42,7 +42,7 @@ const ZIP_LIMIT = 2 ** 32 - 64 * 1024 * 1024;
 
 // A file's photo, when its bytes are on this device. Loaded once per file: the parent
 // re-renders many times a second while files move.
-function Thumb({ id, load, name, open }: { id: string; load: () => Promise<Blob>; name: string; open?: () => void }) {
+export function Thumb({ id, load, name, open }: { id: string; load: () => Promise<Blob>; name: string; open?: () => void }) {
   const [url, setUrl] = useState("");
   const loader = useRef(load);
   loader.current = load;

@@ -35,6 +35,7 @@ import {
   deviceName,
   size,
   uuid,
+  EVERYONE,
   RELEASES,
   DOWNLOAD_WINDOWS,
   DOWNLOAD_LINUX,
@@ -51,6 +52,7 @@ import { Remote } from "../lib/remote";
 import { Scanner } from "./scanner";
 import TransferRow, { type Verification } from "./transfer-row";
 import TransferGroup from "./transfer-group";
+import FanoutCard from "./fanout-card";
 import { groupTransfers } from "../lib/batches";
 import Messages from "./messages";
 import Viewer, { type PreviewSource } from "./viewer";
@@ -104,7 +106,12 @@ export default function Page() {
     me = isRemote ? room?.role : snap?.device,
     host = me === "host";
   const peers = snap?.devices.filter((x) => x.id !== me) || [],
-    target = recipient || peers.find((x) => x.online)?.id || peers[0]?.id || "";
+    firstPeer = peers.find((x) => x.online)?.id || peers[0]?.id || "",
+    // Nearby can send one upload to every other device once the group has two or more.
+    everyone = !isRemote && peers.length >= 2,
+    target = recipient === EVERYONE && !everyone ? firstPeer : recipient || firstPeer,
+    // Texts go to one device: with "Everyone" picked for files, the first one.
+    textTarget = target === EVERYONE ? firstPeer : target;
   const list = isRemote ? items : snap?.transfers || [];
   const transferring = list.some((t) => t.state === "active");
   const run = async (fn: () => Promise<unknown>) => {
@@ -268,7 +275,7 @@ export default function Page() {
   }, [unread]);
   async function sendText(text: string, secret: boolean) {
     if (isRemote) remote.current!.sendMessage(text, secret);
-    else await local.current!.sendMessage(target, text, secret);
+    else await local.current!.sendMessage(textTarget, text, secret);
   }
   // An unanswered request expires on the server after 60 s.
   useEffect(() => {
@@ -505,18 +512,19 @@ export default function Page() {
   // download the phone renamed ("photo (1).jpg") still counts.
   async function verifySaved(items: Transfer[], files: File[], progress: (n: number) => void) {
     const client = local.current!;
-    const waiting = new Map(
-      items.filter((t) => t.state === "ready" && t.sha256).map((t) => [t.sha256!, t]),
-    );
-    const total = waiting.size;
+    // Several files may share content (the same photo under two names): each copy counts once.
+    const waiting = new Map<string, Transfer[]>();
+    for (const t of items)
+      if (t.state === "ready" && t.sha256)
+        waiting.set(t.sha256, [...(waiting.get(t.sha256) || []), t]);
+    const total = [...waiting.values()].reduce((n, list) => n + list.length, 0);
     let verified = 0;
     for (const [i, file] of files.entries()) {
       progress(i + 1);
       const digest = await checksum(file);
-      const t = waiting.get(digest);
+      const t = waiting.get(digest)?.shift();
       if (!t) continue;
       await client.verifyDigest(t, digest);
-      waiting.delete(digest);
       verified++;
     }
     const left = files.length - verified;
@@ -544,6 +552,9 @@ export default function Page() {
   }
   const activeInvite =
     invite && invite.expires > clock && (!isRemote || (!online && !joined));
+  // Each device's copy of a file sent to everyone is not another file of this device.
+  const fileCount = list.filter((t) => !(t.via && t.sender === me)).length;
+  const names = Object.fromEntries((snap?.devices || []).map((d) => [d.id, d.name]));
   const transfers = (
     <section className="history">
       <div className="section-head">
@@ -552,12 +563,33 @@ export default function Page() {
           <p className="subtitle">Requests and recent files on this device.</p>
         </div>
         <span className="pill">
-          {list.length} {list.length === 1 ? "file" : "files"}
+          {fileCount} {fileCount === 1 ? "file" : "files"}
         </span>
       </div>
       {list.length ? (
-        groupTransfers(list).map((entry) => {
+        groupTransfers(list, me || "").map((entry) => {
           if (entry.kind === "one") return rowFor(entry.t);
+          if (entry.kind === "fanout")
+            return (
+              <FanoutCard
+                key={entry.key}
+                entry={entry}
+                me={me || ""}
+                names={names}
+                hasSource={(t) => local.current?.sources.has(t.id) || false}
+                local={localBytes}
+                preview={(t) => {
+                  const source = previewOf(t);
+                  return source ? () => setPreview(source) : undefined;
+                }}
+                cancelAll={async () => {
+                  const l = local.current!;
+                  if (entry.batch) await l.batchAction(entry.batch.id, "cancel");
+                  else for (const c of entry.carriers) await l.action(c, "cancel");
+                }}
+                reselectAll={(files) => reselectAll(entry.carriers, files)}
+              />
+            );
           const { batch, items } = entry;
           const incoming = items[0].recipient === me;
           return (
@@ -1189,6 +1221,11 @@ export default function Page() {
                           {!peers.length && (
                             <option value="">Waiting for a device</option>
                           )}
+                          {everyone && (
+                            <option value={EVERYONE}>
+                              Everyone ({peers.length} devices)
+                            </option>
+                          )}
                           {peers.map((d) => (
                             <option key={d.id} value={d.id}>
                               {d.name}
@@ -1199,8 +1236,14 @@ export default function Page() {
                       )}
                     </select>
                   </label>
-                  {!isRemote && !host && target && target !== "host" && (
-                    <small>The host laptop stores a temporary copy until the receiver verifies the file.</small>
+                  {!isRemote && target === EVERYONE ? (
+                    <small>
+                      Uploads once: the laptop keeps one copy and every device takes it from there.
+                    </small>
+                  ) : (
+                    !isRemote && !host && target && target !== "host" && (
+                      <small>The host laptop stores a temporary copy until the receiver verifies the file.</small>
+                    )
                   )}
                   <button
                     className="primary"
@@ -1234,12 +1277,12 @@ export default function Page() {
               messages={messages}
               me={(isRemote ? room?.role : snap?.device) || ""}
               isRemote={isRemote}
-              canSend={isRemote ? !!room && (online || joined) : online && !!target}
-              peerOnline={isRemote ? online : !!peers.find((d) => d.id === target)?.online}
+              canSend={isRemote ? !!room && (online || joined) : online && !!textTarget}
+              peerOnline={isRemote ? online : !!peers.find((d) => d.id === textTarget)?.online}
               recipients={peers}
-              to={target}
+              to={textTarget}
               setTo={setRecipient}
-              names={Object.fromEntries((snap?.devices || []).map((d) => [d.id, d.name]))}
+              names={names}
               onSend={sendText}
               onRetry={(id) =>
                 isRemote

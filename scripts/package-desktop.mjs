@@ -124,6 +124,22 @@ try {
         nsis: { artifactName: "Velora-Setup-x64.${ext}" },
         appImage: { artifactName: "Velora-x86_64.${ext}" },
         linux: { icon: "icon.png", category: "Network" },
+        // Ubuntu 24.04 (AppArmor) blocks the user namespaces Chromium's sandbox needs, and an
+        // AppImage cannot carry the root-owned helper Chromium falls back to, so it aborts at
+        // launch. The switch only works on the command line, before Chromium starts: a small
+        // wrapper takes the executable's name and adds it. The app shows no web pages itself;
+        // its UI runs in the person's own browser.
+        afterPack: async (context) => {
+          if (context.electronPlatformName !== "linux") return;
+          const name = context.packager.executableName;
+          const exe = path.join(context.appOutDir, name);
+          await rename(exe, exe + "-bin");
+          await writeFile(
+            exe,
+            '#!/bin/sh\nexec "$(dirname "$(readlink -f "$0")")/' + name + '-bin" --no-sandbox "$@"\n',
+          );
+          await chmod(exe, 0o755);
+        },
       },
     });
   } else {

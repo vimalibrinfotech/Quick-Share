@@ -104,6 +104,8 @@ export class Inbox {
     this.items = new Map();
     this.locks = new Map();
     this.uploads = new Map();
+    // Shared uploads being started by a first accept, so a second accept waits for it.
+    this.starting = new Map();
     mkdirSync(root, { recursive: true, mode: 0o700 });
     mkdirSync(destination, { recursive: true });
     for (const name of readdirSync(root).filter((n) =>
@@ -153,8 +155,8 @@ export class Inbox {
       release();
     }
   }
-  async offer(sender, recipient, data) {
-    if (sender === recipient) fail(400, "Choose another device.");
+  // The checked fields of a new transfer from `sender`.
+  checkOffer(sender, data) {
     const { size, type = "", expected } = data;
     if (expected !== null && !validDigest(expected))
       fail(400, "Invalid source checksum.");
@@ -168,22 +170,22 @@ export class Inbox {
       (type && !/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(type))
     )
       fail(400, "Invalid media type.");
+    // A file sent to everyone counts once: its per-device deliveries are not uploads.
     if (
       [...this.items.values()].filter(
         (t) =>
           t.sender === sender &&
+          !t.via &&
           LIVE.includes(t.state),
       ).length >= 500
     )
       fail(429, "Transfer queue is full.");
-    const t = {
-      id: id(),
+    return {
       name: safeName(data.name),
       type,
       size,
       expected,
       sender,
-      recipient,
       state: "offered",
       offset: 0,
       created: Date.now(),
@@ -191,25 +193,130 @@ export class Inbox {
       sha256: null,
       ...(batch ? { batch } : {}),
     };
+  }
+  async offer(sender, recipient, data) {
+    if (sender === recipient) fail(400, "Choose another device.");
+    const t = { id: id(), ...this.checkOffer(sender, data), recipient };
     this.record(t);
-    // A file of a batch the recipient accepted as a whole starts at once. If it cannot (no disk
-    // space), it waits for the recipient like any other request.
+    return this.followBatch(t);
+  }
+  // A file of a batch the recipient accepted as a whole starts at once. If it cannot (no disk
+  // space), it waits for the recipient like any other request.
+  async followBatch(t) {
     if (
-      batch &&
+      t.batch &&
       [...this.items.values()].some(
         (x) =>
           x.batchAccepted &&
-          x.batch?.id === batch.id &&
-          x.sender === sender &&
-          x.recipient === recipient,
+          x.batch?.id === t.batch.id &&
+          x.sender === t.sender &&
+          x.recipient === t.recipient,
       )
     ) {
       t.batchAccepted = true;
       try {
-        return await this.action(t, recipient, "accept");
+        return await this.action(t, t.recipient, "accept");
       } catch {}
     }
     return this.view(t);
+  }
+  // Sends one file to several devices with a single upload. The sender uploads the carrier, a
+  // copy kept in the app's data folder; each device gets a delivery of that copy to accept.
+  async fanout(sender, recipients, data) {
+    const base = this.checkOffer(sender, data);
+    const copy = () => ({ ...base, ...(base.batch ? { batch: { ...base.batch } } : {}) });
+    const carrier = { id: id(), ...copy(), recipient: "*" };
+    this.record(carrier);
+    for (const recipient of recipients) {
+      const d = { id: id(), ...copy(), recipient, via: carrier.id };
+      this.record(d);
+      await this.followBatch(d);
+    }
+    return this.view(carrier);
+  }
+  deliveries(carrier) {
+    return [...this.items.values()].filter((d) => d.via === carrier.id);
+  }
+  // The first device to accept starts the shared upload; later ones join it.
+  async startCarrier(c) {
+    let started = this.starting.get(c.id);
+    if (!started) {
+      started = (async () => {
+        if (c.state !== "offered") return;
+        const disk = await statfs(this.root);
+        if (disk.bavail * disk.bsize < c.size) fail(507, "Not enough disk space.");
+        c.partial = path.join(this.root, ".velora-" + c.id + ".part");
+        c.location = this.root;
+        const file = await open(c.partial, "wx", 0o600);
+        await file.close();
+        c.startedAt = Date.now();
+        c.state = "active";
+        this.record(c);
+      })().finally(() => this.starting.delete(c.id));
+      this.starting.set(c.id, started);
+    }
+    await started;
+  }
+  async acceptDelivery(d) {
+    const c = this.items.get(d.via);
+    if (!c || ["cancelled", "failed"].includes(c.state))
+      fail(410, "The sender cancelled this file.");
+    // The laptop keeps its own copy of what it receives; a phone takes the shared one.
+    if (d.recipient === "host") {
+      const disk = await statfs(this.destination);
+      if (disk.bavail * disk.bsize < d.size) fail(507, "Not enough disk space.");
+    }
+    d.location = d.recipient === "host" ? this.destination : this.root;
+    d.startedAt = Date.now();
+    if (c.state === "offered") await this.startCarrier(c);
+    if (c.state === "ready") await this.deliver(d, c);
+    else {
+      d.state = "active";
+      d.offset = c.offset;
+      d.expected = c.expected;
+    }
+  }
+  // Hands the finished shared copy to one device: the laptop saves its own file, a phone gets
+  // the shared copy to download. The caller records the delivery.
+  async deliver(d, c) {
+    d.expected = d.sha256 = c.sha256;
+    d.offset = d.size;
+    if (d.recipient === "host") await this.commit(d, c.partial, c.sha256);
+    else {
+      d.partial = c.partial;
+      d.state = "ready";
+    }
+  }
+  // Ends a shared upload once no device still wants it, and deletes its copy.
+  async settle(carrierId) {
+    const c = this.items.get(carrierId);
+    const done = () =>
+      !c ||
+      ["verified", "cancelled", "failed"].includes(c.state) ||
+      this.deliveries(c).some((d) => [...LIVE, "ready"].includes(d.state));
+    if (done()) return;
+    this.uploads.get(c.id)?.();
+    for (let i = 0; ; i++) {
+      if (this.locks.has(c.id)) await this.locks.get(c.id);
+      try {
+        await this.locked(c.id, async () => {
+          if (done()) return;
+          const delivered =
+            c.state === "ready" && this.deliveries(c).some((d) => d.state === "verified");
+          if (c.partial)
+            await unlink(c.partial).catch((e) => {
+              if (e.code !== "ENOENT") throw e;
+            });
+          c.state = delivered ? "verified" : "cancelled";
+          if (delivered) c.completedAt = Date.now();
+          this.record(c);
+        });
+        return;
+      } catch (e) {
+        if (e.status !== 409 || i >= 50) throw e;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
   }
   // Accepts, or declines and cancels, the files of a batch in one go.
   batchFiles(actor, id) {
@@ -254,14 +361,18 @@ export class Inbox {
     return items.map((t) => this.view(t));
   }
   async action(t, actor, op) {
+    if (t.via && (op === "pause" || op === "resume"))
+      fail(409, "A file sent to everyone keeps going for the other devices.");
     if (op === "pause" || op === "cancel") this.uploads.get(t.id)?.();
     if (this.locks.has(t.id)) await this.locks.get(t.id);
-    return this.locked(t.id, async () => {
+    const view = await this.locked(t.id, async () => {
       if ((op === "pause" && t.state === "paused") ||
           (op === "resume" && t.state === "active") ||
           (op === "cancel" && t.state === "cancelled"))
         return this.view(t);
-      if (op === "accept" && actor === t.recipient && t.state === "offered") {
+      if (op === "accept" && actor === t.recipient && t.state === "offered" && t.via) {
+        await this.acceptDelivery(t);
+      } else if (op === "accept" && actor === t.recipient && t.state === "offered") {
         const startedAt = Date.now();
         const folder = t.recipient === "host" ? this.destination : this.root;
         const disk = await statfs(folder);
@@ -281,7 +392,8 @@ export class Inbox {
         op === "cancel" &&
         ["offered", "paused", "active", "ready"].includes(t.state)
       ) {
-        if (t.partial)
+        // A delivery's file is the shared copy: settle() deletes it once nobody needs it.
+        if (t.partial && !t.via)
           await unlink(t.partial).catch((e) => {
             if (e.code !== "ENOENT") throw e;
           });
@@ -290,10 +402,20 @@ export class Inbox {
       this.record(t);
       return this.view(t);
     });
+    // The sender called off a file sent to everyone: no device gets it.
+    if (t.recipient === "*" && t.state === "cancelled")
+      for (const d of this.deliveries(t))
+        if ([...LIVE, "ready"].includes(d.state)) {
+          d.state = "cancelled";
+          this.record(d);
+        }
+    if (t.via && ["cancelled", "verified"].includes(t.state))
+      await this.settle(t.via).catch(() => {});
+    return view;
   }
   async chunk(t, actor, offset, length, body, digest) {
     return this.locked(t.id, async () => {
-      if (actor !== t.sender) fail(403, "Sender access required.");
+      if (actor !== t.sender || t.via) fail(403, "Sender access required.");
       if (t.state !== "active" || offset !== t.offset)
         fail(409, "Refresh the saved offset to continue.");
       if (digest !== undefined) {
@@ -363,12 +485,20 @@ export class Inbox {
         t.expected = previousDigest;
         throw e;
       }
+      // Devices taking a file sent to everyone follow its one upload.
+      if (t.recipient === "*")
+        for (const d of this.deliveries(t))
+          if (d.state === "active" || d.state === "paused") {
+            d.offset = t.offset;
+            d.expected = t.expected;
+            this.record(d);
+          }
       return { offset: t.offset };
     });
   }
   async finish(t, actor, expected) {
-    return this.locked(t.id, async () => {
-      if (actor !== t.sender) fail(403, "Sender access required.");
+    const view = await this.locked(t.id, async () => {
+      if (actor !== t.sender || t.via) fail(403, "Sender access required.");
       if (!validDigest(expected)) fail(400, "Missing or invalid source checksum.");
       if (t.sha256 === expected && ["ready", "verified"].includes(t.state))
         return this.view(t);
@@ -386,64 +516,82 @@ export class Inbox {
         t.state = "failed";
         await unlink(t.partial);
         this.record(t);
+        for (const d of this.deliveries(t))
+          if ([...LIVE, "ready"].includes(d.state)) {
+            d.state = "failed";
+            this.record(d);
+          }
         fail(422, "Checksum mismatch. Send the original again.");
       }
       t.expected = t.sha256 = expected;
-      if (t.recipient === "host") {
-        const ext = path.extname(t.name);
-        const stem = t.name.slice(0, t.name.length - ext.length);
-        let candidate = t.committing;
-        if (candidate && existsSync(candidate)) {
-          const sourceStat = await stat(t.partial),
-            destStat = await stat(candidate);
-          let matches =
-            sourceStat.ino !== 0 &&
-            sourceStat.ino === destStat.ino &&
-            sourceStat.dev === destStat.dev;
-          if (!matches && destStat.isFile() && destStat.size === t.size) {
-            const d = createHash("sha256");
-            for await (const block of createReadStream(candidate))
-              d.update(block);
-            matches = d.digest("hex") === expected;
-          }
-          if (matches) t.target = candidate;
-        }
-        for (let n = 0; !t.target; n++) {
-          candidate = path.join(
-            t.location,
-            n ? stem + " (" + n + ")" + ext : t.name,
-          );
-          if (existsSync(candidate)) continue;
-          t.committing = candidate;
-          this.record(t);
-          try {
-            await link(t.partial, candidate);
-          } catch (e) {
-            if (e.code === "EEXIST") continue;
-            if (
-              !["EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "ENOSYS"].includes(
-                e.code,
-              )
-            )
-              throw e;
-            try {
-              await copyFile(t.partial, candidate, constants.COPYFILE_EXCL);
-            } catch (copyError) {
-              if (copyError.code === "EEXIST") continue;
-              throw copyError;
-            }
-          }
-          t.target = candidate;
-        }
-        t.savedName = path.basename(t.target);
-        delete t.committing;
-        t.state = "verified";
-        t.completedAt = Date.now();
-      } else t.state = "ready";
+      if (t.recipient === "host") await this.commit(t, t.partial, expected);
+      else t.state = "ready";
       this.record(t);
       if (t.state === "verified") await unlink(t.partial).catch(() => {});
+      // A file sent to everyone: every device that accepted gets it now.
+      if (t.recipient === "*")
+        for (const d of this.deliveries(t))
+          if (d.state === "active" || d.state === "paused") {
+            await this.deliver(d, t);
+            this.record(d);
+          }
       return this.view(t);
     });
+    if (t.recipient === "*") await this.settle(t.id).catch(() => {});
+    return view;
+  }
+  // Saves a received file into the laptop's folder under a free name: a hard link to `source`,
+  // or a copy where links are not possible. Sets the transfer verified; the caller records it.
+  async commit(t, source, expected) {
+    const ext = path.extname(t.name);
+    const stem = t.name.slice(0, t.name.length - ext.length);
+    let candidate = t.committing;
+    if (candidate && existsSync(candidate)) {
+      const sourceStat = await stat(source),
+        destStat = await stat(candidate);
+      let matches =
+        sourceStat.ino !== 0 &&
+        sourceStat.ino === destStat.ino &&
+        sourceStat.dev === destStat.dev;
+      if (!matches && destStat.isFile() && destStat.size === t.size) {
+        const d = createHash("sha256");
+        for await (const block of createReadStream(candidate))
+          d.update(block);
+        matches = d.digest("hex") === expected;
+      }
+      if (matches) t.target = candidate;
+    }
+    for (let n = 0; !t.target; n++) {
+      candidate = path.join(
+        t.location,
+        n ? stem + " (" + n + ")" + ext : t.name,
+      );
+      if (existsSync(candidate)) continue;
+      t.committing = candidate;
+      this.record(t);
+      try {
+        await link(source, candidate);
+      } catch (e) {
+        if (e.code === "EEXIST") continue;
+        if (
+          !["EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "ENOSYS"].includes(
+            e.code,
+          )
+        )
+          throw e;
+        try {
+          await copyFile(source, candidate, constants.COPYFILE_EXCL);
+        } catch (copyError) {
+          if (copyError.code === "EEXIST") continue;
+          throw copyError;
+        }
+      }
+      t.target = candidate;
+    }
+    t.savedName = path.basename(t.target);
+    delete t.committing;
+    t.state = "verified";
+    t.completedAt = Date.now();
   }
   async verify(t, actor, digest) {
     if (actor !== t.recipient || t.state !== "ready")
@@ -453,7 +601,8 @@ export class Inbox {
     t.state = "verified";
     t.completedAt = Date.now();
     this.record(t);
-    await unlink(t.partial).catch(() => {});
+    if (t.via) await this.settle(t.via).catch(() => {});
+    else await unlink(t.partial).catch(() => {});
     return this.view(t);
   }
   async download(t, actor, req, res) {
@@ -491,7 +640,13 @@ export class Inbox {
         Date.now() - t.updated < (t.state === "verified" ? 7 : 1) * DAY
       )
         continue;
-      if (t.partial && existsSync(t.partial))
+      // A shared copy stays while any device may still take it; deliveries never delete it.
+      if (
+        t.recipient === "*" &&
+        this.deliveries(t).some((d) => [...LIVE, "ready"].includes(d.state))
+      )
+        continue;
+      if (t.partial && !t.via && existsSync(t.partial))
         rmSync(t.partial, { force: true });
       rmSync(path.join(this.root, key + ".json"), { force: true });
       this.items.delete(key);

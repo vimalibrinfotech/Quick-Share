@@ -5,7 +5,10 @@ let service, tray;
 const base = app.getAppPath();
 // The app opens no windows: it is a tray icon plus a local server, and the UI runs in the
 // user's own browser. On Linux, where AppArmor can block the user namespaces Chromium's
-// sandbox needs (Ubuntu 24.04), its GPU and network helpers would otherwise crash at start-up.
+// sandbox needs (Ubuntu 24.04), Chromium would abort at start-up. The AppImage's launcher
+// passes --no-sandbox on the command line (scripts/package-desktop.mjs), which is the only
+// place Chromium reads it in time; the switch here covers the GPU and network helpers when the
+// app is started some other way.
 if (process.platform === "linux") {
   app.commandLine.appendSwitch("no-sandbox");
   app.disableHardwareAcceleration();

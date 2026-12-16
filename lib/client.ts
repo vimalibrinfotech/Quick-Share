@@ -17,7 +17,11 @@ export type Transfer = {
   savedName?: string;
   // Files chosen and sent together: the receiver decides on them as one request.
   batch?: Batch;
+  // Nearby "send to everyone": the one upload (the carrier) has recipient "*", and each device's
+  // copy of it names that carrier here.
+  via?: string;
 };
+export const EVERYONE = "*";
 export type Batch = { id: string; count: number; bytes: number };
 // A random v4 UUID. crypto.randomUUID only exists on HTTPS pages, and Nearby pages are plain
 // HTTP on the local network.

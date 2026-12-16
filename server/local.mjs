@@ -391,6 +391,14 @@ export async function startLocal(options = {}) {
       }
       if (p === "/api/files" && m === "POST") {
         const body = await jsonBody(req);
+        // "*": every other device in the group, from one upload.
+        if (body.recipient === "*") {
+          const others = deviceList()
+            .map((d) => d.id)
+            .filter((id) => id !== device);
+          if (!others.length) fail(404, "No other device has joined yet.");
+          return json(res, await inbox.fanout(device, others, body), 201);
+        }
         if (!deviceList().some((d) => d.id === body.recipient))
           fail(404, "Device is unavailable.");
         return json(res, await inbox.offer(device, body.recipient, body), 201);

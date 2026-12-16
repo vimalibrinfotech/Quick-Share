@@ -219,6 +219,36 @@ try {
     await joined.getByText("Verified", { exact: true }).waitFor();
     assert.deepEqual(await readFile(path.join(local.destination, "nearby-code.txt")), note);
     console.log("Nearby join code verified.");
+    // The phone sends two photos to everyone: one upload, and each device takes its copy.
+    const photos = ["group-1.png", "group-2.png"].map((name) => ({ name, mimeType: "image/png", buffer: fixturePng }));
+    const uploads = [];
+    guest.on("request", (r) => {
+      if (r.method() === "PUT" && r.url().includes("/chunk")) uploads.push(r.url());
+    });
+    await guest.getByLabel("Receiving device").selectOption("*");
+    await guest.getByText("Uploads once:").waitFor();
+    await guest.getByLabel("Choose files to send").setInputFiles(photos);
+    await guest.getByRole("button", { name: "Send files", exact: true }).click();
+    const onLaptop = card(host, "2 photos"),
+      onOther = card(laptop, "2 photos");
+    await onLaptop.getByRole("button", { name: "Accept all (2)" }).click();
+    await cardStatus(onLaptop, "Verified");
+    for (const f of photos)
+      assert.deepEqual(await readFile(path.join(local.destination, f.name)), f.buffer);
+    await onOther.getByRole("button", { name: "Accept all (2)" }).click();
+    await cardStatus(onOther, "Ready to download");
+    const copies = await downloads(laptop, 2, () =>
+      onOther.getByRole("button", { name: "Save all (2)" }).click(),
+    );
+    const copyPaths = await Promise.all(copies.map((d) => d.path()));
+    await onOther.locator('input[aria-label="Select saved files to verify"]').setInputFiles(copyPaths);
+    await onOther.getByText("Verified 2 of 2", { exact: true }).waitFor();
+    // The phone's one card shows both devices done, and each photo went up once.
+    const sent = card(guest, "2 photos to everyone");
+    await cardStatus(sent, "Delivered");
+    assert.equal(await sent.locator(".fanout-members .member-status.good").count(), 2);
+    assert.equal(uploads.length, photos.length);
+    console.log("Nearby files sent to everyone go up once and reach every device.");
   }
   const port = process.env.PUBLIC_TEST_ORIGIN ? 0 : await freePort();
   const origin = process.env.PUBLIC_TEST_ORIGIN || "http://127.0.0.1:" + port;
@@ -357,6 +387,7 @@ try {
       textsDelivered: pairs * 2 + 2,
       previewsChecked: fixtureFiles().length + 3,
       batchesChecked: 3,
+      sentToEveryone: 1,
       bytesEachDirection: bytes.length,
       elapsedSeconds: (Date.now() - start) / 1000,
     }),

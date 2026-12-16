@@ -2568,3 +2568,92 @@ html.viewer-open body {
     transition: none;
   }
 }
+
+/* ---------- Files sent to everyone ---------- */
+.inline-icon {
+  display: inline;
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+.fanout-members {
+  flex-basis: 100%;
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--tint);
+}
+.fanout-members li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+}
+.fanout-members .member-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ink);
+}
+.fanout-members .member-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--secondary-ink);
+  font-variant-numeric: tabular-nums;
+}
+.fanout-members .member-status svg {
+  width: 14px;
+  height: 14px;
+}
+.fanout-members .member-status.good {
+  color: var(--good);
+}
+.fanout-members .member-status.warn {
+  color: var(--warning);
+}
+.fanout-members .member-status.off {
+  color: var(--muted);
+}
+.fanout-members .member-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+}
+.fanout-files {
+  flex-basis: 100%;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 0 16px;
+  list-style: none;
+  border-left: 2px solid var(--line);
+}
+.fanout-files li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.fanout-file-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.fanout-file-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .fanout-files {
+    padding-left: 10px;
+  }
+}

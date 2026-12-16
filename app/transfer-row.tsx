@@ -236,7 +236,8 @@ export default function TransferRow({
             Accept
           </button>
         )}
-        {active && (
+        {/* A file sent to everyone keeps going for the other devices: no pause for one. */}
+        {active && !t.via && (
           <button
             className="secondary"
             disabled={!!pending}
