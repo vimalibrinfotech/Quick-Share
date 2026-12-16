@@ -121,12 +121,25 @@ export async function harness(t, { pipe = "" } = {}) {
     }).outputText,
     { exports: messages, URL },
   );
+  const load = async (file, context = {}) => {
+    const out = {};
+    vm.runInNewContext(
+      ts.transpileModule(await readFile(file, "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText,
+      { exports: out, ...context },
+    );
+    return out;
+  };
+  const client = await load("lib/client.ts", { crypto });
   const modules = {
     "./messages": messages,
+    "./batches": await load("lib/batches.ts"),
     "socket.io-client": { io: () => socket },
     "./client": {
       checksum: (file, options = {}) => digestFile(file, options.onProgress),
       describe: (e) => e.message,
+      uuid: client.uuid,
     },
     "./storage": { trackTemp: async () => {}, removeTemp: async () => {} },
   };

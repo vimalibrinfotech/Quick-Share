@@ -15,7 +15,19 @@ export type Transfer = {
   expected: string | null;
   revision?: number;
   savedName?: string;
+  // Files chosen and sent together: the receiver decides on them as one request.
+  batch?: Batch;
 };
+export type Batch = { id: string; count: number; bytes: number };
+// A random v4 UUID. crypto.randomUUID only exists on HTTPS pages, and Nearby pages are plain
+// HTTP on the local network.
+export function uuid() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
+}
 export type Device = { id: string; name: string; online: boolean };
 export type Snapshot = {
   device: string;

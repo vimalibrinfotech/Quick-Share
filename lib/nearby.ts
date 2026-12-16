@@ -3,6 +3,8 @@ import {
   checksum,
   request,
   describe,
+  uuid,
+  type Batch,
   type JoinRequest,
   type Snapshot,
   type Transfer,
@@ -118,7 +120,7 @@ export class Nearby {
   }
   async sendMessage(to: string, text: string, secret = false) {
     const draft: Message = {
-      id: crypto.randomUUID(),
+      id: uuid(),
       from: this.state?.device || "",
       to,
       text,
@@ -193,16 +195,18 @@ export class Nearby {
         });
     return this.fetching;
   }
-  private merge(t: Transfer) {
+  private merge(...updates: Transfer[]) {
     if (!this.state || this.closed) return;
-    const previous = this.state.transfers.find((item) => item.id === t.id);
-    if (previous && (previous.revision || 0) > (t.revision || 0)) return;
-    this.removeFinishedSource(t);
+    const byId = new Map(this.state.transfers.map((x) => [x.id, x]));
+    for (const t of updates) {
+      const previous = byId.get(t.id);
+      if (previous && (previous.revision || 0) > (t.revision || 0)) continue;
+      this.removeFinishedSource(t);
+      byId.set(t.id, t);
+    }
     this.state = {
       ...this.state,
-      transfers: [t, ...this.state.transfers.filter((x) => x.id !== t.id)].sort(
-        (a, b) => b.created - a.created,
-      ),
+      transfers: [...byId.values()].sort((a, b) => b.created - a.created),
     };
     this.update(this.state);
     void this.pump();
@@ -214,13 +218,14 @@ export class Nearby {
     this.sources.get(t.id)?.hashing?.abort();
     this.sources.delete(t.id);
   }
-  async send(file: File, recipient: string) {
+  async send(file: File, recipient: string, batch?: Batch) {
     const t = await request<Transfer>("/api/files", this.token, {
       recipient,
       name: file.name,
       size: file.size,
       type: file.type,
       expected: null,
+      batch,
     });
     this.sources.set(t.id, { file });
     this.sent.set(t.id, file);
@@ -262,13 +267,25 @@ export class Nearby {
       }
     }
   }
+  // Accepts, or declines and cancels, every file of a batch at once. The laptop also accepts
+  // files of an accepted batch that arrive later.
+  async batchAction(id: string, action: "accept" | "cancel") {
+    const r = await request<{ transfers: Transfer[] }>(
+      "/api/batches/" + id + "/action",
+      this.token,
+      { action },
+      { signal: AbortSignal.timeout(60_000) },
+    );
+    this.merge(...r.transfers);
+  }
   async verify(t: Transfer, file: File, onProgress: (bytesRead: number) => void) {
     if (file.size !== t.size)
       throw Error("Select the downloaded file. Its size differs from the original.");
+    await this.verifyDigest(t, await checksum(file, { onProgress }));
+  }
+  async verifyDigest(t: Transfer, sha256: string) {
     this.merge(
-      await request<Transfer>("/api/files/" + t.id + "/verify", this.token, {
-        sha256: await checksum(file, { onProgress }),
-      }),
+      await request<Transfer>("/api/files/" + t.id + "/verify", this.token, { sha256 }),
     );
   }
   private hashSource(t: Transfer, source: Source) {

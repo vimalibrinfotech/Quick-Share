@@ -438,3 +438,59 @@ test("previews stream a received file inline, safely typed, only to its receiver
   // The same cookie still downloads it.
   assert.equal((await h.send(h.base + doc + "/download", { headers: { cookie: phoneCookie } })).status, 200);
 });
+
+test("files sent together are accepted or declined as one request, later ones included", async (t) => {
+  const h = await harness({ listen: process.env.VELORA_TEST_TRANSPORT === "tcp" });
+  t.after(h.cleanup);
+  const phone = await h.join(),
+    other = await h.join();
+  const batch = { id: "0f8fad5b-d9cb-469f-a165-70867728950e", count: 3, bytes: 30 };
+  const offer = (name, b = batch) =>
+    h.call("/api/files", phone.token, {
+      recipient: "host", name, size: 10, expected: null, batch: b,
+    });
+  const act = (token, id, action) =>
+    h.call("/api/batches/" + id + "/action", token, { action });
+  for (const bad of [{ ...batch, id: "nope" }, { ...batch, count: 1 }, { ...batch, count: 1001 }, "x"])
+    assert.equal((await offer("bad.bin", bad)).r.status, 400);
+  const first = await offer("one.jpg"),
+    second = await offer("two.jpg");
+  assert.equal(first.r.status, 201);
+  assert.deepEqual(first.body.batch, batch);
+  assert.equal(first.body.state, "offered");
+  // Only the recipient answers for the batch; a third device does not even see it.
+  assert.equal((await act(phone.token, batch.id, "accept")).r.status, 403);
+  assert.equal((await act(other.token, batch.id, "accept")).r.status, 404);
+  assert.equal((await act(h.hostToken, batch.id, "launch")).r.status, 400);
+  const accepted = await act(h.hostToken, batch.id, "accept");
+  assert.equal(accepted.r.status, 200);
+  assert.deepEqual(
+    accepted.body.transfers.map((x) => [x.name, x.state]).sort(),
+    [["one.jpg", "active"], ["two.jpg", "active"]],
+  );
+  assert.ok(accepted.body.transfers.every((x) => !("batchAccepted" in x)));
+  // A file of the accepted batch offered afterwards starts without asking.
+  const third = await offer("three.jpg");
+  assert.equal(third.body.state, "active");
+  // Declining a batch stops its files, and its later files wait for an answer again.
+  const later = { ...batch, id: "7c9e6679-7425-40de-944b-e07fc1f90ae7" };
+  await offer("four.jpg", later);
+  assert.equal((await act(h.hostToken, later.id, "accept")).r.status, 200);
+  const declined = await act(h.hostToken, later.id, "cancel");
+  assert.deepEqual(declined.body.transfers.map((x) => x.state), ["cancelled"]);
+  assert.equal((await offer("five.jpg", later)).body.state, "offered");
+  // The sender can cancel its own batch too.
+  const cancelled = await act(phone.token, batch.id, "cancel");
+  assert.ok(cancelled.body.transfers.every((x) => x.state === "cancelled"));
+  for (const id of [first.body.id, second.body.id])
+    assert.equal(
+      (await h.call("/api/state", h.hostToken)).body.transfers.find((x) => x.id === id).state,
+      "cancelled",
+    );
+  // Big batches fit in the sender's queue.
+  for (let i = 0; i < 100; i++)
+    assert.equal(
+      (await h.call("/api/files", other.token, { recipient: "host", name: i + ".jpg", size: 1, expected: null })).r.status,
+      201,
+    );
+});

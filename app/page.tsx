@@ -29,10 +29,12 @@ import {
   X,
 } from "lucide-react";
 import {
+  checksum,
   request,
   describe,
   deviceName,
   size,
+  uuid,
   RELEASES,
   DOWNLOAD_WINDOWS,
   DOWNLOAD_LINUX,
@@ -48,6 +50,8 @@ import { Nearby } from "../lib/nearby";
 import { Remote } from "../lib/remote";
 import { Scanner } from "./scanner";
 import TransferRow, { type Verification } from "./transfer-row";
+import TransferGroup from "./transfer-group";
+import { groupTransfers } from "../lib/batches";
 import Messages from "./messages";
 import Viewer, { type PreviewSource } from "./viewer";
 import { FileChip } from "./file-kind";
@@ -375,10 +379,15 @@ export default function Page() {
     if (busy.current) return;
     busy.current = true;
     try {
+      // Files sent together reach the other device as one request.
+      const batch =
+        files.length > 1
+          ? { id: uuid(), count: files.length, bytes: files.reduce((n, f) => n + f.size, 0) }
+          : undefined;
       for (const file of files) {
         setWorking(isRemote ? "Checking " + file.name : "Sending request…");
-        if (isRemote) await remote.current!.send(file);
-        else await local.current!.send(file, target);
+        if (isRemote) await remote.current!.send(file, batch);
+        else await local.current!.send(file, target, batch);
         setFiles((prev) => prev.filter((f) => f !== file));
       }
       setNote("Request sent. Waiting for receiver approval.");
@@ -440,6 +449,99 @@ export default function Page() {
     if (t.recipient === me && (t.state === "ready" || (me === "host" && t.state === "verified")))
       return { ...base, load: () => l.previewUrl(t) };
   }
+  // A phone's download of the laptop's copy (Nearby): a cookie ticket, then the file link.
+  async function saveNearby(t: Transfer) {
+    const { path } = await request<{ path: string }>(
+      "/api/files/" + t.id + "/ticket",
+      token,
+      {},
+    );
+    const a = document.createElement("a");
+    a.href = path;
+    a.download = t.name;
+    a.click();
+  }
+  function rowFor(t: Transfer) {
+    return (
+      <TransferRow
+        key={t.id}
+        t={t}
+        me={me || ""}
+        remote={!!isRemote}
+        connected={online}
+        source={
+          (isRemote ? remote.current : local.current)?.sources.has(t.id) ||
+          false
+        }
+        action={(op) => (isRemote ? remote.current! : local.current!).action(t, op)}
+        verification={verifications[t.id]}
+        choose={(file) => chooseTransferFile(t, file)}
+        preview={(() => {
+          const source = previewOf(t);
+          return source ? () => setPreview(source) : undefined;
+        })()}
+        save={() =>
+          void run(async () => {
+            if (isRemote) await remote.current!.save(t);
+            else await saveNearby(t);
+          })
+        }
+      />
+    );
+  }
+  // The bytes of a file already on this device: one it sent, or one received by link.
+  function localBytes(t: Transfer): (() => Promise<Blob>) | undefined {
+    if (isRemote) {
+      const r = remote.current;
+      if (!r) return;
+      if (t.recipient === me) return t.state === "verified" ? () => r.file(t) : undefined;
+      const file = r.sent.get(t.id);
+      return file && (async () => file);
+    }
+    const file = t.sender === me ? local.current?.sent.get(t.id) : undefined;
+    return file && (async () => file);
+  }
+  // Checks the copies a phone saved: each chosen file is matched by its checksum, so a
+  // download the phone renamed ("photo (1).jpg") still counts.
+  async function verifySaved(items: Transfer[], files: File[], progress: (n: number) => void) {
+    const client = local.current!;
+    const waiting = new Map(
+      items.filter((t) => t.state === "ready" && t.sha256).map((t) => [t.sha256!, t]),
+    );
+    const total = waiting.size;
+    let verified = 0;
+    for (const [i, file] of files.entries()) {
+      progress(i + 1);
+      const digest = await checksum(file);
+      const t = waiting.get(digest);
+      if (!t) continue;
+      await client.verifyDigest(t, digest);
+      waiting.delete(digest);
+      verified++;
+    }
+    const left = files.length - verified;
+    return "Verified " + verified + " of " + total + (left ? " · " + left + " didn't match" : "");
+  }
+  // After a reload the sender picks the originals again, all at once: matched by name and size.
+  async function reselectAll(items: Transfer[], files: File[]) {
+    const client = isRemote ? remote.current! : local.current!;
+    const pool = [...files];
+    const missing = items.filter(
+      (t) => ["offered", "active", "paused"].includes(t.state) && !client.sources.has(t.id),
+    );
+    let matched = 0;
+    for (const t of missing) {
+      const at = pool.findIndex((f) => f.name === t.name && f.size === t.size);
+      if (at < 0) continue;
+      const [file] = pool.splice(at, 1);
+      try {
+        if (isRemote) await remote.current!.reselect(t, file);
+        else await local.current!.reselect(t, file);
+        matched++;
+      } catch {}
+    }
+    return "Matched " + matched + " of " + missing.length + " files";
+  }
   const activeInvite =
     invite && invite.expires > clock && (!isRemote || (!online && !joined));
   const transfers = (
@@ -454,42 +556,67 @@ export default function Page() {
         </span>
       </div>
       {list.length ? (
-        list.map((t) => (
-          <TransferRow
-            key={t.id}
-            t={t}
-            me={me || ""}
-            remote={!!isRemote}
-            connected={online}
-            source={
-              (isRemote ? remote.current : local.current)?.sources.has(t.id) ||
-              false
-            }
-            action={(op) => (isRemote ? remote.current! : local.current!).action(t, op)}
-            verification={verifications[t.id]}
-            choose={(file) => chooseTransferFile(t, file)}
-            preview={(() => {
-              const source = previewOf(t);
-              return source ? () => setPreview(source) : undefined;
-            })()}
-            save={() =>
-              void run(async () => {
-                if (isRemote) await remote.current!.save(t);
-                else {
-                  const { path } = await request<{ path: string }>(
-                    "/api/files/" + t.id + "/ticket",
-                    token,
-                    {},
-                  );
-                  const a = document.createElement("a");
-                  a.href = path;
-                  a.download = t.name;
-                  a.click();
-                }
-              })
-            }
-          />
-        ))
+        groupTransfers(list).map((entry) => {
+          if (entry.kind === "one") return rowFor(entry.t);
+          const { batch, items } = entry;
+          const incoming = items[0].recipient === me;
+          return (
+            <TransferGroup
+              key={entry.key}
+              batch={batch}
+              items={items}
+              me={me || ""}
+              hasSource={(t) =>
+                (isRemote ? remote.current : local.current)?.sources.has(t.id) || false
+              }
+              local={localBytes}
+              preview={(t) => {
+                const source = previewOf(t);
+                return source ? () => setPreview(source) : undefined;
+              }}
+              row={rowFor}
+              acceptAll={() =>
+                isRemote
+                  ? remote.current!.acceptBatch(batch.id)
+                  : local.current!.batchAction(batch.id, "accept")
+              }
+              cancelAll={() =>
+                isRemote
+                  ? remote.current!.cancelBatch(batch.id)
+                  : local.current!.batchAction(batch.id, "cancel")
+              }
+              saveAll={
+                !incoming || (!isRemote && host)
+                  ? undefined
+                  : isRemote
+                    ? (chosen, progress) => remote.current!.saveAll(chosen, progress)
+                    : async (chosen, progress) => {
+                        for (const [i, t] of chosen.entries()) {
+                          if (i) await new Promise((ok) => setTimeout(ok, 400));
+                          await saveNearby(t);
+                          progress(i + 1);
+                        }
+                      }
+              }
+              zip={
+                isRemote && incoming
+                  ? (chosen, progress) => remote.current!.zip(chosen, progress)
+                  : undefined
+              }
+              verifyAll={
+                !isRemote && incoming && !host
+                  ? (files, progress) => verifySaved(items, files, progress)
+                  : undefined
+              }
+              reselectAll={(files) => reselectAll(items, files)}
+              acceptHint={
+                !isRemote && !host
+                  ? "Accepting temporarily stores a copy on the group laptop until verification, cancellation or expiry."
+                  : undefined
+              }
+            />
+          );
+        })
       ) : (
         <div className="empty-state">
           <ArrowLeftRight />

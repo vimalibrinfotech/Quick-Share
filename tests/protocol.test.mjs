@@ -185,3 +185,47 @@ test("texts reach the other device once, report delivery and wait out a dropped 
   assert.ok(a.messages.length >= 3);
   assert.deepEqual(errors, []);
 });
+
+test("files sent together are accepted once, including ones offered after the answer", async (t) => {
+  const h = await harness(t),
+    { a, b, connect, wait, files, errors } = h;
+  connect();
+  const parts = [randomBytes(300_001), randomBytes(5), randomBytes(1_200_000)];
+  const batch = {
+    id: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    count: parts.length,
+    bytes: parts.reduce((n, p) => n + p.length, 0),
+  };
+  await a.send(new File([parts[0]], "one.jpg"), batch);
+  await a.send(new File([parts[1]], "two.jpg"), batch);
+  await wait(() => b.items.size === 2);
+  for (const item of b.items.values()) {
+    assert.equal(item.state, "offered");
+    assert.deepEqual({ ...item.batch }, batch);
+  }
+  await b.acceptBatch(batch.id);
+  // The third file is offered after the receiver said yes to the batch: it starts by itself.
+  await a.send(new File([parts[2]], "three.jpg"), batch);
+  await wait(
+    () =>
+      a.items.size === 3 &&
+      [...a.items.values()].every((x) => x.state === "verified"),
+  );
+  for (const [i, name] of ["one.jpg", "two.jpg", "three.jpg"].entries()) {
+    const got = [...b.items.values()].find((x) => x.name === name);
+    assert.equal(got.state, "verified");
+    assert.deepEqual(files.get("velora-" + got.id).bytes, parts[i]);
+  }
+  // Declining a whole batch cancels its files on both sides and stops later ones starting.
+  const second = { ...batch, id: "7c9e6679-7425-40de-944b-e07fc1f90ae7" };
+  await a.send(new File([parts[0]], "four.jpg"), second);
+  await a.send(new File([parts[1]], "five.jpg"), second);
+  await wait(() => b.items.size === 5);
+  await b.cancelBatch(second.id);
+  await wait(() =>
+    [...a.items.values()]
+      .filter((x) => x.batch?.id === second.id)
+      .every((x) => x.state === "cancelled"),
+  );
+  assert.deepEqual(errors, []);
+});

@@ -5,10 +5,13 @@ import {
   checksum,
   describe,
   request,
+  uuid,
+  type Batch,
   type Transfer,
   type Invite,
   type JoinRequest,
 } from "./client";
+import { uniqueName, validBatch } from "./batches";
 
 type Room = Partial<Invite> & {
   token: string;
@@ -64,8 +67,38 @@ const STALL_MS = 30_000;
 const storageKey = (room: Room) =>
   "velora-transfers-" + room.token.slice(0, 20);
 const messageKey = (room: Room) => "velora-messages-" + room.token.slice(0, 20);
+// Batches this device accepted as a whole: files of theirs that arrive later start at once.
+const batchKey = (room: Room) => "velora-batches-" + room.token.slice(0, 20);
 async function fileHandle(id: string) {
   return (await navigator.storage.getDirectory()).getFileHandle("velora-" + id);
+}
+type Picker = {
+  showSaveFilePicker?: (o: { suggestedName: string }) => Promise<FileSystemFileHandle>;
+  showDirectoryPicker?: (o: { mode: "readwrite"; id?: string }) => Promise<FileSystemDirectoryHandle>;
+};
+const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+// Starts a browser download of a file. Several in a row need the page's "multiple downloads"
+// permission, which browsers ask for once.
+function download(file: Blob, name: string) {
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(file);
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+// A name in `dir` that no file there uses yet.
+async function freeName(dir: FileSystemDirectoryHandle, name: string, taken: Set<string>) {
+  for (;;) {
+    const candidate = uniqueName(name, taken);
+    try {
+      await dir.getFileHandle(candidate);
+    } catch (e) {
+      const problem = (e as DOMException).name;
+      if (problem === "NotFoundError") return candidate;
+      if (problem !== "TypeMismatchError") throw e;
+    }
+  }
 }
 
 // Resolves when the channel's send queue falls to its low-water mark. Waiting on the event, not
@@ -187,6 +220,11 @@ export class Remote {
       ))
         this.items.set(t.id, t);
     } catch {}
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(batchKey(room)) || "[]");
+      if (Array.isArray(saved))
+        for (const id of saved) if (typeof id === "string") this.accepted.add(id);
+    } catch {}
     this.socket = io({
       auth: { token: room.token },
       transports: ["websocket"],
@@ -272,7 +310,7 @@ export class Remote {
   // copies it already has, so sending again after a reconnect is safe.
   sendMessage(text: string, secret = false) {
     const m: Message = {
-      id: crypto.randomUUID(),
+      id: uuid(),
       from: this.room.role,
       to: this.peer,
       text,
@@ -358,7 +396,7 @@ export class Remote {
     if (this.pc || this.making || this.closed) return;
     this.making = true;
     try {
-      this.offerId = crypto.randomUUID();
+      this.offerId = uuid();
       const pc = await this.connect();
       this.attach(pc.createDataChannel("files", { ordered: true }));
       await pc.setLocalDescription(await pc.createOffer());
@@ -515,15 +553,18 @@ export class Remote {
         typeof p.name !== "string" ||
         p.name.length > 512 ||
         typeof p.expected !== "string" ||
-        !/^[0-9a-f]{64}$/.test(p.expected)
+        !/^[0-9a-f]{64}$/.test(p.expected) ||
+        (p.batch !== undefined && !validBatch(p.batch))
       )
         throw Error("Invalid file offer.");
       let t = this.items.get(p.id);
+      const fresh = !t;
       if (!t) {
-        if (this.items.size >= 256)
+        if (this.items.size >= 1000)
           throw Error("Transfer history is full. Start a new link.");
         t = {
           ...p,
+          batch: p.batch && validBatch(p.batch)!,
           name: p.name.replace(/[\\/\x00-\x1f]/g, "_"),
           sender: this.room.role === "owner" ? "guest" : "owner",
           recipient: this.room.role,
@@ -544,6 +585,12 @@ export class Remote {
       )
         throw Error("Conflicting offer.");
       if (t.state === "active" || t.state === "paused") await this.disk(t);
+      // A file of a batch accepted as a whole starts without asking again.
+      if (fresh && t.batch && this.accepted.has(t.batch.id))
+        await this.ensureSpace(t.size).then(
+          () => this.begin(t!),
+          (e) => this.error(describe(e)),
+        );
       this.sendStatus(t);
       this.publish();
       return;
@@ -916,11 +963,11 @@ export class Remote {
       clearTimeout(timer);
     }
   }
-  async send(file: File) {
+  async send(file: File, batch?: Batch) {
     if (!this.online) throw Error("Wait for the other device to connect.");
     if (file.size > 20 * 1024 ** 3) throw Error("File exceeds 20 GiB.");
     const expected = await checksum(file),
-      id = crypto.randomUUID();
+      id = uuid();
     const t: Transfer = {
       id,
       name: file.name,
@@ -934,6 +981,7 @@ export class Remote {
       sha256: null,
       created: Date.now(),
       updated: Date.now(),
+      ...(batch ? { batch } : {}),
     };
     this.sources.set(id, file);
     this.sent.set(id, file);
@@ -954,18 +1002,7 @@ export class Remote {
       return;
     }
     if (op === "accept" && t.state === "offered") {
-      if (!navigator.storage?.getDirectory)
-        throw Error(
-          "This browser needs secure, disk-backed storage to receive remotely.",
-        );
-      const q = await navigator.storage.estimate();
-      if (
-        q.quota !== undefined &&
-        q.usage !== undefined &&
-        q.quota - q.usage < t.size
-      )
-        throw Error("Insufficient browser storage.");
-      await navigator.storage.getDirectory();
+      await this.ensureSpace(t.size);
       t.startedAt = Date.now();
       t.state = "active";
     } else if (op === "pause" && t.state === "active") t.state = "paused";
@@ -984,6 +1021,55 @@ export class Remote {
     this.publish();
     this.sendStatus(t);
   }
+  private async ensureSpace(bytes: number) {
+    if (!navigator.storage?.getDirectory)
+      throw Error(
+        "This browser needs secure, disk-backed storage to receive remotely.",
+      );
+    const q = await navigator.storage.estimate();
+    if (
+      q.quota !== undefined &&
+      q.usage !== undefined &&
+      q.quota - q.usage < bytes
+    )
+      throw Error("Insufficient browser storage.");
+    await navigator.storage.getDirectory();
+  }
+  private begin(t: Transfer) {
+    t.startedAt = Date.now();
+    t.state = "active";
+  }
+  private accepted = new Set<string>();
+  private saveAccepted() {
+    sessionStorage.setItem(batchKey(this.room), JSON.stringify([...this.accepted]));
+  }
+  private batchItems(id: string) {
+    return [...this.items.values()].filter((t) => t.batch?.id === id);
+  }
+  // Accepts every file of a batch, and the ones still on their way.
+  async acceptBatch(id: string) {
+    const items = this.batchItems(id).filter((t) => t.recipient === this.room.role);
+    const batch = items[0]?.batch;
+    if (!batch) return;
+    const waiting = items.filter((t) => t.state === "offered");
+    const coming = Math.max(0, batch.bytes - items.reduce((n, t) => n + t.size, 0));
+    await this.ensureSpace(waiting.reduce((n, t) => n + t.size, 0) + coming);
+    this.accepted.add(id);
+    this.saveAccepted();
+    for (const t of waiting) {
+      this.begin(t);
+      this.sendStatus(t);
+    }
+    this.publish();
+  }
+  // Declines or cancels every unfinished file of a batch.
+  async cancelBatch(id: string) {
+    this.accepted.delete(id);
+    this.saveAccepted();
+    for (const t of this.batchItems(id))
+      if (["offered", "active", "paused"].includes(t.state))
+        await this.action(t, "cancel");
+  }
   // Files this device sent, kept for previews after the transfer finishes.
   sent = new Map<string, File>();
   // A received file, from browser storage.
@@ -991,33 +1077,118 @@ export class Remote {
     return (await fileHandle(t.id)).getFile();
   }
   async save(t: Transfer) {
-    const picker = (
-      window as unknown as {
-        showSaveFilePicker?: (o: {
-          suggestedName: string;
-        }) => Promise<FileSystemFileHandle>;
-      }
-    ).showSaveFilePicker;
+    const picker = (window as unknown as Picker).showSaveFilePicker;
     if (picker) {
       const target = await picker.call(window, { suggestedName: t.name });
       const file = await (await fileHandle(t.id)).getFile();
       await file.stream().pipeTo(await target.createWritable());
       return;
     }
-    const file = await (await fileHandle(t.id)).getFile();
-    const a = document.createElement("a");
-    const url = URL.createObjectURL(file);
-    a.href = url;
-    a.download = t.name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    download(await (await fileHandle(t.id)).getFile(), t.name);
+  }
+  // Saves received files together: into one folder the person picks where the browser allows
+  // it (Chrome and Edge on computers), otherwise as downloads one after another.
+  async saveAll(items: Transfer[], progress?: (saved: number) => void) {
+    const picker = (window as unknown as Picker).showDirectoryPicker;
+    if (picker) {
+      // Ask first, while the click still counts as the person's own action.
+      const dir = await picker.call(window, { mode: "readwrite", id: "velora" });
+      const taken = new Set<string>();
+      for (const [i, t] of items.entries()) {
+        const name = await freeName(dir, t.name, taken);
+        const target = await dir.getFileHandle(name, { create: true });
+        await (await this.file(t)).stream().pipeTo(await target.createWritable());
+        progress?.(i + 1);
+      }
+      return;
+    }
+    for (const [i, t] of items.entries()) {
+      if (i) await pause(400);
+      download(await this.file(t), t.name);
+      progress?.(i + 1);
+    }
+  }
+  // Temporary ZIP files in browser storage, removed after their download.
+  private zips = new Set<string>();
+  // One ZIP of received files, stored without compression: photos and videos are compressed
+  // already, and storing keeps it fast. fflate writes no ZIP64, so the total stays under 4 GB.
+  async zip(items: Transfer[], progress?: (bytes: number) => void) {
+    const total = items.reduce((n, t) => n + t.size, 0);
+    if (total + items.length * 1024 >= 2 ** 32)
+      throw Error("A ZIP can hold up to 4 GB. Use Save all instead.");
+    const name = "Velora-" + items.length + "-files.zip";
+    const picker = (window as unknown as Picker).showSaveFilePicker;
+    let picked: FileSystemFileHandle | undefined,
+      temp: { id: string; handle: FileSystemFileHandle } | undefined;
+    if (picker) picked = await picker.call(window, { suggestedName: name });
+    else {
+      const id = uuid();
+      await trackTemp(id);
+      this.zips.add(id);
+      const handle = await (await navigator.storage.getDirectory()).getFileHandle(
+        "velora-" + id,
+        { create: true },
+      );
+      temp = { id, handle };
+    }
+    const target = picked ?? temp!.handle;
+    // Safari's browser storage has no writable streams: keep the ZIP in memory there.
+    const out =
+      "createWritable" in target ? await target.createWritable() : undefined;
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    const { Zip, ZipPassThrough } = await import("fflate");
+    let writing = Promise.resolve(),
+      failed: Error | null = null;
+    const zip = new Zip((error, chunk) => {
+      if (error) failed = error;
+      else if (out) writing = writing.then(() => out.write(chunk as Uint8Array<ArrayBuffer>));
+      else parts.push(chunk as Uint8Array<ArrayBuffer>);
+    });
+    try {
+      const taken = new Set<string>();
+      let done = 0;
+      for (const t of items) {
+        const entry = new ZipPassThrough(uniqueName(t.name, taken));
+        entry.mtime = t.completedAt ?? Date.now();
+        zip.add(entry);
+        const reader = (await this.file(t)).stream().getReader();
+        for (;;) {
+          const { done: end, value } = await reader.read();
+          if (end) break;
+          entry.push(value);
+          // Wait for the disk, so memory holds one piece of the file at a time.
+          await writing;
+          if (failed) throw failed;
+          done += value.length;
+          progress?.(done);
+        }
+        entry.push(new Uint8Array(0), true);
+      }
+      zip.end();
+      await writing;
+      if (failed) throw failed;
+      await out?.close();
+    } catch (e) {
+      await out?.abort().catch(() => {});
+      if (temp) await removeTemp(temp.id).catch(() => {});
+      throw e;
+    }
+    if (picked) return;
+    download(out ? await temp!.handle.getFile() : new Blob(parts, { type: "application/zip" }), name);
+    const id = temp!.id;
+    setTimeout(() => {
+      this.zips.delete(id);
+      void removeTemp(id).catch(() => {});
+    }, 10 * 60_000);
   }
   async clear() {
     await this.closing;
     for (const t of this.items.values())
       if (t.recipient === this.room.role) await removeTemp(t.id);
+    for (const id of this.zips) await removeTemp(id).catch(() => {});
     sessionStorage.removeItem(storageKey(this.room));
     sessionStorage.removeItem(messageKey(this.room));
+    sessionStorage.removeItem(batchKey(this.room));
   }
   // Sends up to WINDOW blocks ahead of the receiver's receipts. Waiting for each receipt before
   // the next block left the link idle for a full round trip per block, which on a relay through

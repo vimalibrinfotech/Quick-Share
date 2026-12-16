@@ -73,6 +73,25 @@ async function serve(file, req, res, headers) {
 
 const validDigest = (value) =>
   typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+// Files sent together: the same check as lib/batches.ts validBatch.
+export const MAX_BATCH = 1000;
+export function validBatch(b) {
+  if (!b || typeof b !== "object") return null;
+  const { id, count, bytes } = b;
+  if (
+    typeof id !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ||
+    !Number.isSafeInteger(count) ||
+    count < 2 ||
+    count > MAX_BATCH ||
+    !Number.isSafeInteger(bytes) ||
+    bytes < 0
+  )
+    return null;
+  return { id, count, bytes };
+}
+// Transfers still waiting for a decision or moving.
+const LIVE = ["offered", "active", "paused"];
 
 export class Inbox {
   constructor(root, destination, maxSize, windowSize, changed, uploadIdleMs = 30_000) {
@@ -103,7 +122,7 @@ export class Inbox {
     this.changed(t);
   }
   view(t) {
-    const { partial, location, target, committing, ...visible } = t;
+    const { partial, location, target, committing, batchAccepted, ...visible } = t;
     return visible;
   }
   list(device) {
@@ -134,11 +153,13 @@ export class Inbox {
       release();
     }
   }
-  offer(sender, recipient, data) {
+  async offer(sender, recipient, data) {
     if (sender === recipient) fail(400, "Choose another device.");
     const { size, type = "", expected } = data;
     if (expected !== null && !validDigest(expected))
       fail(400, "Invalid source checksum.");
+    const batch = data.batch == null ? null : validBatch(data.batch);
+    if (data.batch != null && !batch) fail(400, "Invalid batch.");
     if (!Number.isSafeInteger(size) || size < 0 || size > this.maxSize)
       fail(400, "Unsupported file size.");
     if (
@@ -151,8 +172,8 @@ export class Inbox {
       [...this.items.values()].filter(
         (t) =>
           t.sender === sender &&
-          ["offered", "active", "paused"].includes(t.state),
-      ).length >= 64
+          LIVE.includes(t.state),
+      ).length >= 500
     )
       fail(429, "Transfer queue is full.");
     const t = {
@@ -168,9 +189,53 @@ export class Inbox {
       created: Date.now(),
       updated: Date.now(),
       sha256: null,
+      ...(batch ? { batch } : {}),
     };
     this.record(t);
+    // A file of a batch the recipient accepted as a whole starts at once. If it cannot (no disk
+    // space), it waits for the recipient like any other request.
+    if (
+      batch &&
+      [...this.items.values()].some(
+        (x) =>
+          x.batchAccepted &&
+          x.batch?.id === batch.id &&
+          x.sender === sender &&
+          x.recipient === recipient,
+      )
+    ) {
+      t.batchAccepted = true;
+      try {
+        return await this.action(t, recipient, "accept");
+      } catch {}
+    }
     return this.view(t);
+  }
+  // Accepts, or declines and cancels, the files of a batch in one go.
+  async batch(actor, id, op) {
+    const items = [...this.items.values()].filter(
+      (t) => t.batch?.id === id && (t.sender === actor || t.recipient === actor),
+    );
+    if (!items.length) fail(404, "Transfer not found.");
+    if (op === "accept") {
+      const mine = items.filter((t) => t.recipient === actor);
+      if (!mine.length) fail(403, "Receiver access required.");
+      const waiting = mine.filter((t) => t.state === "offered");
+      const disk = await statfs(actor === "host" ? this.destination : this.root);
+      if (disk.bavail * disk.bsize < waiting.reduce((n, t) => n + t.size, 0))
+        fail(507, "Not enough disk space.");
+      for (const t of mine) t.batchAccepted = true;
+      if (!waiting.length) this.record(mine[0]);
+      for (const t of waiting) await this.action(t, actor, "accept");
+    } else if (op === "cancel") {
+      for (const t of items) {
+        const accepted = t.batchAccepted;
+        delete t.batchAccepted;
+        if (LIVE.includes(t.state)) await this.action(t, actor, "cancel");
+        else if (accepted) this.record(t);
+      }
+    } else fail(400, "Unknown action.");
+    return items.map((t) => this.view(t));
   }
   async action(t, actor, op) {
     if (op === "pause" || op === "cancel") this.uploads.get(t.id)?.();

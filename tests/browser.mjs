@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createServer } from "node:net";
 import { chromium } from "playwright";
+import { unzipSync } from "fflate";
 import { harness } from "./harness.mjs";
 import { startRemote } from "../server/remote.mjs";
 
@@ -82,6 +83,29 @@ async function previewed(p, name) {
   await p.keyboard.press("Escape");
   await p.locator(".viewer").waitFor({ state: "detached" });
 }
+// Files sent together show as one card, named by how many files it holds.
+const card = (p, label) => p.getByRole("article", { name: label, exact: true });
+const cardStatus = (c, text, timeout = 60000) =>
+  c.locator(":scope > .transfer-head > .pill", { hasText: new RegExp("^" + text + "$") }).waitFor({ timeout });
+async function until(check, timeout = 30000) {
+  for (const end = Date.now() + timeout; !(await check()); ) {
+    if (Date.now() > end) throw Error("Timed out waiting for " + check);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+// Collects the downloads a click starts.
+async function downloads(p, count, click) {
+  const got = [];
+  const take = (d) => got.push(d);
+  p.on("download", take);
+  try {
+    await click();
+    await until(() => got.length >= count);
+  } finally {
+    p.off("download", take);
+  }
+  return got;
+}
 async function accept(p, name) {
   const row = p.locator("article").filter({ hasText: name });
   await row.getByRole("button", { name: "Accept", exact: true }).click();
@@ -104,12 +128,12 @@ try {
     ];
     await guest.getByLabel("Choose files to send").setInputFiles(outgoing);
     await guest.getByRole("button", { name: "Send files", exact: true }).click();
-    for (const file of outgoing) await accept(host, file.name);
-    for (const file of outgoing) {
-      const row = host.locator("article").filter({ hasText: file.name });
-      await row.getByText("Verified", { exact: true }).waitFor();
+    // Sent together, they make one request with one answer.
+    const together = card(host, outgoing.length + " files");
+    await together.getByRole("button", { name: "Accept all (2)" }).click();
+    await cardStatus(together, "Verified");
+    for (const file of outgoing)
       assert.deepEqual(await readFile(path.join(local.destination, file.name)), file.buffer);
-    }
     await select(host, "laptop.bin", bytes);
     const row = await accept(guest, "laptop.bin");
     const download = guest.waitForEvent("download");
@@ -135,6 +159,31 @@ try {
     }
     await row.getByText("Verified", { exact: true }).waitFor();
     console.log("Nearby browser transfer verified in both directions.");
+    // The phone accepts three files at once, saves them in one go and checks them in one go.
+    const three = ["one", "two", "three"].map((n) => ({
+      name: n + ".txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("file " + n + " of three"),
+    }));
+    await host.getByLabel("Choose files to send").setInputFiles(three);
+    await host.getByRole("button", { name: "Send files", exact: true }).click();
+    const batch = card(guest, "3 files");
+    await batch.getByText("one.txt · two.txt · three.txt").waitFor();
+    await batch.getByRole("button", { name: "Accept all (3)" }).click();
+    await cardStatus(batch, "Ready to download");
+    const saved = await downloads(guest, 3, () =>
+      batch.getByRole("button", { name: "Save all (3)" }).click(),
+    );
+    const paths = await Promise.all(saved.map((d) => d.path()));
+    assert.deepEqual(
+      (await Promise.all(paths.map((p) => readFile(p, "utf8")))).sort(),
+      three.map((f) => String(f.buffer)).sort(),
+    );
+    // The downloads have other names on disk: they are matched by their content.
+    await batch.locator('input[aria-label="Select saved files to verify"]').setInputFiles(paths);
+    await batch.getByText("Verified 3 of 3", { exact: true }).waitFor();
+    await cardStatus(batch, "Verified");
+    console.log("Nearby files sent together are accepted, saved and verified at once.");
     await text(guest, host, "Your code is 482913", (p) =>
       p.getByRole("button", { name: "Copy code" }).first().waitFor(),
     );
@@ -233,14 +282,61 @@ try {
       await a.getByRole("button", { name: "Preview chart.png" }).click();
       await previewed(a, "chart.png");
       await a.getByRole("button", { name: "Send files", exact: true }).click();
+      // One answer for all of them, given while some are still on their way.
+      const group = card(b, fixtures.length + " files");
+      await group.getByRole("button", { name: "Accept all (" + fixtures.length + ")" }).click();
+      await cardStatus(group, "Verified");
+      await cardStatus(card(a, fixtures.length + " files"), "Verified");
+      await group.getByRole("button", { name: "Preview chart.png" }).click();
+      await previewed(b, "chart.png");
+      await group.getByRole("button", { name: /^Show files/ }).click();
       for (const f of fixtures) {
-        const row = await accept(b, f.name);
-        await row.getByText("Verified", { exact: true }).waitFor({ timeout: 60000 });
-      }
-      for (const f of fixtures) {
-        await b.locator("article").filter({ hasText: f.name }).getByRole("button", { name: "Preview" }).click();
+        await b
+          .locator("article.history-row:not(.group-card)")
+          .filter({ hasText: f.name })
+          .getByRole("button", { name: "Preview", exact: true })
+          .click();
         await previewed(b, f.name);
       }
+      // One ZIP holds them all, byte for byte.
+      const [zipped] = await downloads(b, 1, () =>
+        group.getByRole("button", { name: "Download ZIP" }).click(),
+      );
+      assert.equal(zipped.suggestedFilename(), "Velora-" + fixtures.length + "-files.zip");
+      const archive = unzipSync(await readFile(await zipped.path()));
+      assert.deepEqual(Object.keys(archive).sort(), fixtures.map((f) => f.name).sort());
+      for (const f of fixtures) assert.deepEqual(Buffer.from(archive[f.name]), f.buffer);
+      // Save all writes into one picked folder where the browser offers folder access.
+      await b.evaluate(() => {
+        window.showDirectoryPicker = async () =>
+          (await navigator.storage.getDirectory()).getDirectoryHandle("picked", { create: true });
+      });
+      await group.getByRole("button", { name: /^Save all/ }).click();
+      const folder = () =>
+        b.evaluate(async () => {
+          const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("picked", { create: true });
+          const out = {};
+          for await (const [name, handle] of dir.entries())
+            out[name] = Array.from(new Uint8Array(await (await handle.getFile()).arrayBuffer()));
+          return out;
+        });
+      await until(async () => {
+        const got = await folder();
+        return fixtures.every((f) => got[f.name]?.length === f.buffer.length);
+      });
+      const inFolder = await folder();
+      for (const f of fixtures) assert.deepEqual(Buffer.from(inFolder[f.name]), f.buffer);
+      // Without folder access, each file downloads in turn.
+      await b.evaluate(() => {
+        window.showDirectoryPicker = undefined;
+      });
+      const each = await downloads(b, fixtures.length, () =>
+        group.getByRole("button", { name: /^Save all/ }).click(),
+      );
+      assert.deepEqual(
+        each.map((d) => d.suggestedFilename()).sort(),
+        fixtures.map((f) => f.name).sort(),
+      );
     }
   }
   await Promise.all([
@@ -254,7 +350,8 @@ try {
       joinedByCode: 1,
       viaServerPipe: 1,
       textsDelivered: pairs * 2 + 2,
-      previewsChecked: fixtureFiles().length + 2,
+      previewsChecked: fixtureFiles().length + 3,
+      batchesChecked: 3,
       bytesEachDirection: bytes.length,
       elapsedSeconds: (Date.now() - start) / 1000,
     }),

@@ -2454,3 +2454,117 @@ html.viewer-open body {
     font-size: 0.8rem;
   }
 }
+
+/* ---------- Files sent together ---------- */
+.group-count {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 2px solid var(--surface);
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.group-strip {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.group-thumb {
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--tint);
+  cursor: pointer;
+}
+.group-thumb:disabled {
+  cursor: default;
+}
+.group-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.group-thumb:hover:not(:disabled) {
+  border-color: var(--accent-line);
+}
+.group-thumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.group-more {
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--tint);
+  color: var(--secondary-ink);
+  font-weight: 700;
+}
+.history-row .group-names {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 0.86rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.history-row .group-progress {
+  flex-basis: 100%;
+}
+.history-row .group-result {
+  flex-basis: 100%;
+  color: var(--good);
+  font-weight: 600;
+}
+.group-toggle svg {
+  transition: transform 0.15s ease;
+}
+.group-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.group-files {
+  flex-basis: 100%;
+  min-width: 0;
+  margin-left: 6px;
+  padding-left: 16px;
+  border-left: 2px solid var(--line);
+}
+.group-files > div > .history-row {
+  padding: 12px 0;
+}
+.group-files > div:last-child > .history-row {
+  border-bottom: 0;
+}
+@media (max-width: 640px) {
+  .group-thumb,
+  .group-more {
+    width: 56px;
+    height: 56px;
+  }
+  .group-files {
+    margin-left: 0;
+    padding-left: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .group-toggle svg {
+    transition: none;
+  }
+}

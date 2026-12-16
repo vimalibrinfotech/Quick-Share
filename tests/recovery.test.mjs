@@ -24,7 +24,7 @@ test("durable byte offsets survive restart and concurrent requests do not append
       new Inbox(path.join(top, "state"), folder, 20 * GiB, 262144, () => {});
   let inbox = create();
   const bytes = Buffer.from("a file sent across two connections");
-  let meta = inbox.offer("sender", "host", {
+  let meta = await inbox.offer("sender", "host", {
     name: "saved.txt",
     size: bytes.length,
     expected: hash(bytes),
@@ -74,7 +74,7 @@ test("durable byte offsets survive restart and concurrent requests do not append
   const retried = await inbox.finish(item, "sender", hash(bytes));
   assert.equal(retried.state, "verified");
   assert.equal(retried.completedAt, completed.completedAt);
-  const empty = inbox.offer("sender", "host", {
+  const empty = await inbox.offer("sender", "host", {
     name: "empty",
     size: 0,
     expected: hash(""),
@@ -83,16 +83,15 @@ test("durable byte offsets survive restart and concurrent requests do not append
   await inbox.action(zero, "host", "accept");
   await inbox.finish(zero, "sender", hash(""));
   assert.equal((await readFile(path.join(folder, "empty"))).length, 0);
-  assert.throws(
-    () =>
-      inbox.offer("sender", "host", {
-        name: "large",
-        size: 20 * GiB + 1,
-        expected: hash(""),
-      }),
+  await assert.rejects(
+    inbox.offer("sender", "host", {
+      name: "large",
+      size: 20 * GiB + 1,
+      expected: hash(""),
+    }),
     { status: 400 },
   );
-  const offer = inbox.offer("sender", "host", {
+  const offer = await inbox.offer("sender", "host", {
     name: "cancel",
     size: 1,
     expected: hash("x"),
@@ -107,7 +106,7 @@ test("an abandoned upload releases its lock on inactivity or recipient cancellat
   const top = await mkdtemp(path.join(os.tmpdir(), "velora-idle-"));
   t.after(() => rm(top, { recursive: true, force: true }));
   const inbox = new Inbox(path.join(top, "state"), path.join(top, "downloads"), 1024, 1024, () => {}, 100);
-  const offer = inbox.offer("phone", "host", { name: "idle.bin", size: 4, expected: hash("abcd") });
+  const offer = await inbox.offer("phone", "host", { name: "idle.bin", size: 4, expected: hash("abcd") });
   const item = inbox.get(offer.id, "host");
   await inbox.action(item, "host", "accept");
   await inbox.chunk(item, "phone", 0, 2, [Buffer.from("ab")]);

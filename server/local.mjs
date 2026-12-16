@@ -393,7 +393,13 @@ export async function startLocal(options = {}) {
         const body = await jsonBody(req);
         if (!deviceList().some((d) => d.id === body.recipient))
           fail(404, "Device is unavailable.");
-        return json(res, inbox.offer(device, body.recipient, body), 201);
+        return json(res, await inbox.offer(device, body.recipient, body), 201);
+      }
+      const batch = /^\/api\/batches\/([0-9a-f-]{36})\/action$/.exec(p);
+      if (batch) {
+        if (m !== "POST") fail(405, "Method unavailable.");
+        const body = await jsonBody(req);
+        return json(res, { transfers: await inbox.batch(device, batch[1], body.action) });
       }
       const match =
         /^\/api\/files\/([a-f0-9]{32})\/(chunk|finish|verify|action|download|preview|ticket)$/.exec(
