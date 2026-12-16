@@ -11,6 +11,7 @@ import {
   History,
   Laptop,
   Link2,
+  MessagesSquare,
   Monitor,
   Moon,
   Plus,
@@ -47,6 +48,8 @@ import { Nearby } from "../lib/nearby";
 import { Remote } from "../lib/remote";
 import { Scanner } from "./scanner";
 import TransferRow, { type Verification } from "./transfer-row";
+import Messages from "./messages";
+import { preview, type Message } from "../lib/messages";
 
 export default function Page() {
   const [cfg, setCfg] = useState<Config>(),
@@ -76,6 +79,11 @@ export default function Page() {
     [nearbyHelp, setNearbyHelp] = useState(false),
     // Send by link: the other device has connected at least once, so the invite is used up.
     [joined, setJoined] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]),
+    [unread, setUnread] = useState(0),
+    [toast, setToast] = useState<Message>();
+  // The open tab, for message callbacks created before it changed.
+  const tabNow = useRef("Workspace");
   const joinTask = useRef<{ cancelled: boolean } | null>(null);
   const checking = useRef(new Set<string>());
   const local = useRef<Nearby | null>(null),
@@ -98,6 +106,13 @@ export default function Page() {
       setError(describe(e));
     }
   };
+  // A text arrived: count it and show a toast unless Messages is already open.
+  function receive(list: Message[], incoming?: Message) {
+    setMessages(list);
+    if (!incoming || tabNow.current === "Messages") return;
+    setUnread((n) => n + 1);
+    setToast(incoming);
+  }
   async function newQr(ip?: string) {
     setInvite(
       await request<Invite>("/api/invite", token, { address: ip || undefined }),
@@ -142,8 +157,10 @@ export default function Page() {
       setOnline,
       () => setInvite(undefined),
       setJoinRequest,
+      receive,
     );
     local.current = client;
+    setMessages([...client.messages]);
     void client.refresh().catch((e) => setError(describe(e)));
     return () => {
       client.dispose();
@@ -168,8 +185,10 @@ export default function Page() {
       },
       setError,
       setJoinRequest,
+      receive,
     );
     remote.current = client;
+    setMessages([...client.messages]);
     setJoined(!!room.joined);
     if (!room.joined && room.url && room.qr && room.expires)
       setInvite({
@@ -221,6 +240,27 @@ export default function Page() {
       void lock?.release().catch(() => {});
     };
   }, [transferring]);
+  // Opening Messages marks everything read.
+  useEffect(() => {
+    tabNow.current = tab;
+    if (tab === "Messages") {
+      setUnread(0);
+      setToast(undefined);
+    }
+  }, [tab]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(undefined), 6000);
+    return () => clearTimeout(t);
+  }, [toast]);
+  // Show unread texts in the browser tab title too.
+  useEffect(() => {
+    document.title = (unread ? "(" + unread + ") " : "") + "Velora — File sharing";
+  }, [unread]);
+  async function sendText(text: string, secret: boolean) {
+    if (isRemote) remote.current!.sendMessage(text, secret);
+    else await local.current!.sendMessage(target, text, secret);
+  }
   // An unanswered request expires on the server after 60 s.
   useEffect(() => {
     if (!joinRequest) return;
@@ -241,6 +281,9 @@ export default function Page() {
   async function endRoom() {
     remote.current?.dispose();
     await remote.current?.clear();
+    setMessages([]);
+    setUnread(0);
+    setToast(undefined);
     sessionStorage.removeItem("velora-room");
     setRoom(undefined);
     setItems([]);
@@ -443,6 +486,7 @@ export default function Page() {
           {[
             { label: "Workspace", icon: Radio },
             { label: "Transfers", icon: History },
+            { label: "Messages", icon: MessagesSquare },
             { label: "Devices", icon: Laptop },
             { label: "Settings", icon: Settings },
           ].map(({ label, icon: Icon }) => (
@@ -454,6 +498,11 @@ export default function Page() {
             >
               <Icon />
               {label}
+              {label === "Messages" && unread > 0 && (
+                <span className="nav-badge" aria-label={unread + " unread"}>
+                  {unread > 9 ? "9+" : unread}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -527,6 +576,10 @@ export default function Page() {
                   : "Pair your devices and share files over local Wi-Fi."
                 : tab === "Transfers"
                   ? "Track incoming requests and file progress."
+                  : tab === "Messages"
+                    ? isRemote
+                      ? "Send notes, links, codes and .env text to the other device."
+                      : "Send notes, links, codes and .env text over your Wi-Fi."
                   : tab === "Devices"
                     ? "Devices in your sharing session."
                     : "Manage this device and your transfer preferences."}
@@ -994,6 +1047,13 @@ export default function Page() {
                     <Send />
                     {working || "Send files"}
                   </button>
+                  <button
+                    className="ghost send-text"
+                    onClick={() => setTab("Messages")}
+                  >
+                    <MessagesSquare />
+                    Send text instead
+                  </button>
                 </section>
               </div>
               )}
@@ -1001,6 +1061,31 @@ export default function Page() {
             </>
           )}
           {tab === "Transfers" && transfers}
+          {tab === "Messages" && (
+            <Messages
+              messages={messages}
+              me={(isRemote ? room?.role : snap?.device) || ""}
+              isRemote={isRemote}
+              canSend={isRemote ? !!room && (online || joined) : online && !!target}
+              peerOnline={isRemote ? online : !!peers.find((d) => d.id === target)?.online}
+              recipients={peers}
+              to={target}
+              setTo={setRecipient}
+              names={Object.fromEntries((snap?.devices || []).map((d) => [d.id, d.name]))}
+              onSend={sendText}
+              onRetry={(id) =>
+                isRemote
+                  ? remote.current?.retryMessage(id)
+                  : void local.current?.retryMessage(id).catch((e) => setError(describe(e)))
+              }
+              onClear={() =>
+                isRemote
+                  ? remote.current?.clearMessages()
+                  : void local.current?.clearMessages().catch((e) => setError(describe(e)))
+              }
+              onWorkspace={() => setTab("Workspace")}
+            />
+          )}
           {tab === "Devices" && (
             <section className="panel stack">
               <h2>Session devices</h2>
@@ -1109,6 +1194,30 @@ export default function Page() {
         </div>
       </main>
       {scan && <Scanner close={() => setScan(false)} />}
+      {toast && (
+        <div className="message-toast" role="status">
+          <span className="message-toast-icon">
+            <MessagesSquare />
+          </span>
+          <div>
+            <strong>
+              New message
+              {!isRemote && toast.fromName ? " from " + toast.fromName : ""}
+            </strong>
+            <p>{preview(toast)}</p>
+          </div>
+          <button className="primary" onClick={() => setTab("Messages")}>
+            View
+          </button>
+          <button
+            className="ghost"
+            aria-label="Dismiss message notification"
+            onClick={() => setToast(undefined)}
+          >
+            <X />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

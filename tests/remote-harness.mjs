@@ -114,7 +114,15 @@ export async function harness(t, { pipe = "" } = {}) {
   }
 
   const socket = { on() {}, connect() {}, disconnect() {}, emit() {} };
+  const messages = {};
+  vm.runInNewContext(
+    ts.transpileModule(await readFile("lib/messages.ts", "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText,
+    { exports: messages, URL },
+  );
   const modules = {
+    "./messages": messages,
     "socket.io-client": { io: () => socket },
     "./client": {
       checksum: (file, options = {}) => digestFile(file, options.onProgress),
@@ -143,12 +151,19 @@ export async function harness(t, { pipe = "" } = {}) {
     ArrayBuffer,
     Uint8Array,
   });
+  // Each side's latest message list, and every message that arrived.
+  const inbox = { owner: [], guest: [], arrived: [] };
   const { Remote } = exports,
     make = (role) =>
       new Remote(
         { role, token: role.padEnd(43, "x") },
         () => {},
         (e) => e && errors.push(e),
+        undefined,
+        (list, incoming) => {
+          inbox[role] = list;
+          if (incoming) inbox.arrived.push([role, incoming.text]);
+        },
       );
   const a = make("owner"),
     b = make("guest");
@@ -220,5 +235,5 @@ export async function harness(t, { pipe = "" } = {}) {
       await new Promise((r) => setTimeout(r, 2));
     }
   };
-  return { a, b, connect, wait, files, errors, pipes, seen };
+  return { a, b, connect, wait, files, errors, pipes, seen, inbox };
 }

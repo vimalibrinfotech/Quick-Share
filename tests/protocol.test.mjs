@@ -140,3 +140,48 @@ test("a relayed route seen by only one side still opens the pipe on both", async
   assert.equal(seen.channelFrames, 0, "no file bytes on the DataChannel");
   assert.deepEqual(errors, []);
 });
+
+test("texts reach the other device once, report delivery and wait out a dropped connection", async (t) => {
+  const h = await harness(t),
+    { a, b, connect, wait, errors, inbox } = h;
+  connect();
+  // Owner to guest, then a secret back.
+  const first = a.sendMessage("Your code is 482913");
+  await wait(() => inbox.guest.some((m) => m.id === first.id));
+  await wait(() => a.messages.find((m) => m.id === first.id).state === "delivered");
+  const back = b.sendMessage("API_KEY=abc\nDEBUG=1", true);
+  await wait(() => a.messages.some((m) => m.id === back.id && m.secret));
+  assert.equal(b.messages.find((m) => m.id === back.id).from, "guest");
+
+  // While the connection is down the text waits, then goes once when it returns.
+  a.reset();
+  b.reset();
+  const queued = a.sendMessage("sent while offline");
+  assert.equal(a.messages.find((m) => m.id === queued.id).state, "sending");
+  connect();
+  await wait(() => a.messages.find((m) => m.id === queued.id).state === "delivered");
+  // Another reconnect resends nothing new: no duplicates on the guest.
+  a.reset();
+  b.reset();
+  connect();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(inbox.guest.filter((m) => m.id === queued.id).length, 1);
+  assert.deepEqual(
+    inbox.arrived.map(([role, text]) => role + ":" + text),
+    ["guest:Your code is 482913", "owner:API_KEY=abc\nDEBUG=1", "guest:sent while offline"],
+  );
+
+  // Malformed texts and texts claiming the wrong sender are refused.
+  const bad = (message) => b.message(JSON.stringify({ op: "message", message }));
+  const good = { id: "3f2c9a1e-0000-4000-8000-0000000000aa", from: "owner", to: "guest", text: "hi", secret: false, at: Date.now() };
+  await assert.rejects(bad({ ...good, from: "guest" }), /Invalid message/);
+  await assert.rejects(bad({ ...good, text: "x".repeat(32_001) }), /Invalid message/);
+  await assert.rejects(bad({ ...good, secret: "no" }), /Invalid message/);
+  assert.equal(b.messages.some((m) => m.id === good.id), false);
+
+  // Clearing empties this side only.
+  b.clearMessages();
+  assert.equal(b.messages.length, 0);
+  assert.ok(a.messages.length >= 3);
+  assert.deepEqual(errors, []);
+});

@@ -1,5 +1,6 @@
 import { removeTemp, trackTemp } from "./storage";
 import { io, type Socket } from "socket.io-client";
+import { KEEP, validMessage, type Message } from "./messages";
 import {
   checksum,
   describe,
@@ -62,6 +63,7 @@ const uuidText = (b: Uint8Array) => {
 const STALL_MS = 30_000;
 const storageKey = (room: Room) =>
   "velora-transfers-" + room.token.slice(0, 20);
+const messageKey = (room: Room) => "velora-messages-" + room.token.slice(0, 20);
 async function fileHandle(id: string) {
   return (await navigator.storage.getDirectory()).getFileHandle("velora-" + id);
 }
@@ -165,12 +167,20 @@ export class Remote {
     // Back from a locked screen: ask for a connection now instead of waiting for a retry.
     if (this.socket.connected && !this.pc) this.socket.emit("ready");
   };
+  // Texts between the two devices. Kept in this tab's session storage only, so a reloaded or
+  // discarded tab still shows a code that just arrived.
+  messages: Message[] = [];
   constructor(
     public room: Room,
     private notify: Notice,
     private error: (s: string) => void,
     onJoinRequest?: (r: JoinRequest) => void,
+    private onMessages?: (list: Message[], incoming?: Message) => void,
   ) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(messageKey(room)) || "[]");
+      if (Array.isArray(saved)) this.messages = saved.filter(validMessage);
+    } catch {}
     try {
       for (const t of JSON.parse(
         sessionStorage.getItem(storageKey(room)) || "[]",
@@ -249,6 +259,49 @@ export class Remote {
   }
   private post(data: unknown) {
     if (this.online) this.channel!.send(JSON.stringify(data));
+  }
+  private get peer() {
+    return this.room.role === "owner" ? "guest" : "owner";
+  }
+  private saveMessages(incoming?: Message) {
+    this.messages = this.messages.slice(-KEEP);
+    sessionStorage.setItem(messageKey(this.room), JSON.stringify(this.messages));
+    this.onMessages?.([...this.messages], incoming);
+  }
+  // Sends a text now, or as soon as the other device is connected again. The receiver ignores
+  // copies it already has, so sending again after a reconnect is safe.
+  sendMessage(text: string, secret = false) {
+    const m: Message = {
+      id: crypto.randomUUID(),
+      from: this.room.role,
+      to: this.peer,
+      text,
+      secret,
+      at: Date.now(),
+      state: "sending",
+    };
+    if (!validMessage(m)) throw Error("Messages can be up to 32,000 characters.");
+    this.messages.push(m);
+    this.deliver(m);
+    this.saveMessages();
+    return m;
+  }
+  retryMessage(id: string) {
+    const m = this.messages.find((x) => x.id === id && x.from === this.room.role);
+    if (!m || m.state === "delivered") return;
+    m.state = "sending";
+    this.deliver(m);
+    this.saveMessages();
+  }
+  clearMessages() {
+    this.messages = [];
+    this.saveMessages();
+  }
+  private deliver(m: Message) {
+    if (!this.online) return;
+    const { state: _state, ...message } = m;
+    this.post({ op: "message", message });
+    if (m.state === "sending") m.state = "sent";
   }
   private sendStatus(t: Transfer, ackFor?: number) {
     this.post({
@@ -357,6 +410,15 @@ export class Remote {
       if (this.room.role === "owner") await this.shareKey();
       for (const t of this.items.values())
         if (t.sender === this.room.role) this.post({ op: "offer", item: t });
+      // Texts the other device has not confirmed yet go again; it drops duplicates.
+      let resent = false;
+      for (const m of this.messages)
+        if (m.from === this.room.role && m.state !== "delivered") {
+          m.state = "sending";
+          this.deliver(m);
+          resent = true;
+        }
+      if (resent) this.saveMessages();
       const relayed = await this.detectRoute(channel);
       // A relayed route is slow on long paths: carry file blocks over the server pipe instead.
       // Either side may be the one that sees the relay, so it tells the other to open its end.
@@ -423,7 +485,8 @@ export class Remote {
       }
       return;
     }
-    if (raw.length > 8192) throw Error("Invalid control frame.");
+    // Room for a 32,000-character text after JSON escaping.
+    if (raw.length > 200_000) throw Error("Invalid control frame.");
     const m = JSON.parse(raw);
     if (m.op === "pipe") {
       if (pipeMode() !== "never") this.wantPipe();
@@ -483,6 +546,39 @@ export class Remote {
       if (t.state === "active" || t.state === "paused") await this.disk(t);
       this.sendStatus(t);
       this.publish();
+      return;
+    }
+    if (m.op === "message") {
+      const message = m.message;
+      if (
+        !validMessage(message) ||
+        message.from !== this.peer ||
+        message.to !== this.room.role
+      )
+        throw Error("Invalid message.");
+      this.post({ op: "message-ack", id: message.id });
+      if (this.messages.some((x) => x.id === message.id)) return;
+      const incoming: Message = {
+        id: message.id,
+        from: message.from,
+        to: message.to,
+        text: message.text,
+        secret: message.secret,
+        at: message.at,
+      };
+      // Arrival order: the two devices' clocks may disagree.
+      this.messages.push(incoming);
+      this.saveMessages(incoming);
+      return;
+    }
+    if (m.op === "message-ack") {
+      const mine = this.messages.find(
+        (x) => x.id === m.id && x.from === this.room.role,
+      );
+      if (mine && mine.state !== "delivered") {
+        mine.state = "delivered";
+        this.saveMessages();
+      }
       return;
     }
     const t = this.items.get(m.id);
@@ -913,6 +1009,7 @@ export class Remote {
     for (const t of this.items.values())
       if (t.recipient === this.room.role) await removeTemp(t.id);
     sessionStorage.removeItem(storageKey(this.room));
+    sessionStorage.removeItem(messageKey(this.room));
   }
   // Sends up to WINDOW blocks ahead of the receiver's receipts. Waiting for each receipt before
   // the next block left the link idle for a full round trip per block, which on a relay through

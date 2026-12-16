@@ -38,6 +38,20 @@ async function select(p, name, bytes) {
     });
   await p.getByRole("button", { name: "Send files", exact: true }).click();
 }
+// Sends a text from one page's Messages tab and checks it on the other, which is elsewhere
+// in the app: it gets a toast, opens Messages from it, and the sender sees it delivered.
+async function text(from, to, message, check) {
+  await from.getByRole("button", { name: /^Messages/ }).click();
+  await from.getByLabel("Message", { exact: true }).fill(message);
+  await from.getByRole("button", { name: "Send message" }).click();
+  if (!(await to.getByLabel("Message", { exact: true }).isVisible())) {
+    await to.getByText("New message").first().waitFor({ timeout: 15000 });
+    await to.getByRole("button", { name: "View", exact: true }).click();
+  }
+  await to.getByText(message, { exact: true }).waitFor({ timeout: 15000 });
+  if (check) await check(to);
+  await from.getByLabel("Delivered").last().waitFor({ timeout: 15000 });
+}
 async function accept(p, name) {
   const row = p.locator("article").filter({ hasText: name });
   await row.getByRole("button", { name: "Accept", exact: true }).click();
@@ -91,6 +105,14 @@ try {
     }
     await row.getByText("Verified", { exact: true }).waitFor();
     console.log("Nearby browser transfer verified in both directions.");
+    await text(guest, host, "Your code is 482913", (p) =>
+      p.getByRole("button", { name: "Copy code" }).first().waitFor(),
+    );
+    await text(host, guest, "Notes: https://example.com/notes", (p) =>
+      p.getByRole("link", { name: "Open" }).first().waitFor(),
+    );
+    for (const p of [host, guest]) await p.getByRole("button", { name: "Workspace" }).click();
+    console.log("Nearby messages delivered in both directions.");
     // A second laptop joins by opening the host address and typing the code; the host allows it.
     await host.getByRole("button", { name: "Generate QR" }).click();
     const code = (await host.getByLabel("Join code").innerText()).replace(/\s/g, "");
@@ -160,6 +182,14 @@ try {
       const file = await (await download).path();
       assert.deepEqual(await readFile(file), bytes);
     }
+    if (via === "link") {
+      await text(a, b, "Login code 482913", (p) =>
+        p.getByRole("button", { name: "Copy code" }).first().waitFor(),
+      );
+      await text(b, a, "Guide: https://example.com/guide", (p) =>
+        p.getByRole("link", { name: "Open" }).first().waitFor(),
+      );
+    }
   }
   await Promise.all([
     ...Array.from({ length: pairs }, (_, i) => exercise(i)),
@@ -171,6 +201,7 @@ try {
       verifiedRtcPairs: pairs + 2,
       joinedByCode: 1,
       viaServerPipe: 1,
+      textsDelivered: pairs * 2 + 2,
       bytesEachDirection: bytes.length,
       elapsedSeconds: (Date.now() - start) / 1000,
     }),

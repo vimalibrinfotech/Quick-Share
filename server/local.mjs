@@ -71,7 +71,26 @@ export async function startLocal(options = {}) {
     tickets = new Map(),
     codeAttempts = new Map(),
     statusAttempts = new Map(),
-    requests = new Map();
+    requests = new Map(),
+    messageAttempts = new Map();
+  // Texts between devices: in memory only, never written to disk, gone after an hour.
+  const MAX_TEXT = 32000,
+    KEEP = 100,
+    MESSAGE_TTL = 3600000;
+  const messages = new Map(),
+    // Sender copies by message id, to report delivery back.
+    outgoing = new Map();
+  function remember(device, message) {
+    const list = messages.get(device) || [];
+    list.push(message);
+    messages.set(device, list.slice(-KEEP));
+  }
+  function delivered(id) {
+    const sent = outgoing.get(id);
+    if (!sent || sent.state === "delivered") return;
+    sent.state = "delivered";
+    io.to(sent.from).emit("message-status", { id, state: "delivered" });
+  }
   function limitAttempts(map, key, max, windowMs) {
     const bucket = map.get(key);
     const attempts =
@@ -322,6 +341,52 @@ export async function startLocal(options = {}) {
         }
         return json(res, { destination: inbox.destination });
       }
+      if (p === "/api/messages" && m === "GET") {
+        const list = messages.get(device) || [];
+        // Reading the list counts as delivery for texts that arrived while this device was away.
+        for (const x of list) if (x.to === device) delivered(x.id);
+        return json(res, { messages: list });
+      }
+      if (p === "/api/messages" && m === "POST") {
+        limitAttempts(messageAttempts, device, 60, 60000);
+        const body = await jsonBody(req, 160 * 1024);
+        const to = body.to;
+        if (
+          typeof to !== "string" ||
+          to === device ||
+          !deviceList().some((d) => d.id === to)
+        )
+          fail(400, "Choose a device to send the message to.");
+        if (
+          typeof body.text !== "string" ||
+          !body.text.trim() ||
+          body.text.length > MAX_TEXT
+        )
+          fail(400, "Messages can be up to 32,000 characters.");
+        const message = {
+          id: id(),
+          from: device,
+          fromName: deviceList().find((d) => d.id === device)?.name || "Device",
+          to,
+          text: body.text,
+          secret: body.secret === true,
+          at: Date.now(),
+        };
+        const sent = { ...message, state: "sent" };
+        remember(device, sent);
+        remember(to, message);
+        outgoing.set(message.id, sent);
+        io.to(to)
+          .timeout(5000)
+          .emit("message", message, (_error, answers) => {
+            if (answers?.length) delivered(message.id);
+          });
+        return json(res, { message: sent }, 201);
+      }
+      if (p === "/api/messages/clear" && m === "POST") {
+        messages.delete(device);
+        return json(res, { ok: true });
+      }
       if (p === "/api/files" && m === "POST") {
         const body = await jsonBody(req);
         if (!deviceList().some((d) => d.id === body.recipient))
@@ -415,8 +480,15 @@ export async function startLocal(options = {}) {
   function prune() {
     inbox.prune();
     for (const [k, v] of tickets) if (v.until < Date.now()) tickets.delete(k);
-    for (const map of [recent, codeAttempts, statusAttempts, requests])
+    for (const map of [recent, codeAttempts, statusAttempts, requests, messageAttempts])
       for (const [k, v] of map) if (v.until < Date.now()) map.delete(k);
+    const oldest = Date.now() - MESSAGE_TTL;
+    for (const [k, list] of messages) {
+      const kept = list.filter((x) => x.at > oldest);
+      if (kept.length) messages.set(k, kept);
+      else messages.delete(k);
+    }
+    for (const [k, v] of outgoing) if (v.at <= oldest) outgoing.delete(k);
     let devicesChanged = false;
     for (const [k, v] of Object.entries(devices))
       if (v.until < Date.now()) {

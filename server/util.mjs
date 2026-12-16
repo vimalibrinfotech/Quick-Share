@@ -88,14 +88,14 @@ export function qrSvg(value) {
     '"/></svg>'
   );
 }
-export async function jsonBody(req) {
+export async function jsonBody(req, limit = 16384) {
   if (!/^application\/json\b/i.test(req.headers["content-type"] || ""))
     fail(415, "Expected JSON.");
   let size = 0;
   const parts = [];
   for await (const part of req) {
     size += part.length;
-    if (size > 16384) fail(413, "Request is too large.");
+    if (size > limit) fail(413, "Request is too large.");
     parts.push(part);
   }
   try {

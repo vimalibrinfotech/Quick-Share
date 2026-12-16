@@ -302,3 +302,74 @@ test("the old VimalShare data folder moves to .velora once and keeps its content
   assert.equal(dataDir(home), path.join(home, ".velora"));
   assert.equal(existsSync(path.join(home, ".vimalshare")), true);
 });
+
+test("texts between paired devices reach the recipient, report delivery and stay off the disk", async (t) => {
+  const { io } = await import("socket.io-client");
+  const { readdir, readFile: read } = await import("node:fs/promises");
+  const h = await harness({ listen: true });
+  t.after(h.cleanup);
+  const phone = await h.join();
+  const open = (token) =>
+    new Promise((resolve, reject) => {
+      const s = io(h.base, { auth: { token }, transports: ["websocket"], reconnection: false });
+      t.after(() => s.close());
+      s.on("connect", () => resolve(s));
+      s.on("connect_error", reject);
+    });
+  const host = await open(h.hostToken),
+    phoneSocket = await open(phone.token);
+  const arrived = new Promise((resolve) =>
+    host.on("message", (m, ack) => {
+      ack();
+      resolve(m);
+    }),
+  );
+  const status = new Promise((resolve) => phoneSocket.on("message-status", resolve));
+
+  // Phone to laptop: delivered to the host socket, and the phone hears it was delivered.
+  const sent = await h.call("/api/messages", phone.token, { to: "host", text: "Your code is 482913" });
+  assert.equal(sent.r.status, 201);
+  assert.equal(sent.body.message.state, "sent");
+  const m = await arrived;
+  assert.equal(m.text, "Your code is 482913");
+  assert.equal(m.from, phone.device);
+  assert.equal(m.fromName, "Test phone");
+  assert.equal(m.secret, false);
+  assert.deepEqual(await status, { id: sent.body.message.id, state: "delivered" });
+
+  // Laptop to phone, as a secret; the phone's list holds both, with its own marked delivered.
+  const reply = await h.call("/api/messages", h.hostToken, { to: phone.device, text: "WIFI=Bluebird", secret: true });
+  assert.equal(reply.r.status, 201);
+  const list = (await h.call("/api/messages", phone.token)).body.messages;
+  assert.deepEqual(list.map((x) => [x.text, x.secret, x.state]), [
+    ["Your code is 482913", false, "delivered"],
+    ["WIFI=Bluebird", true, undefined],
+  ]);
+
+  // Refused: unknown token, sending to yourself or an unknown device, empty or oversized text.
+  const refused = async (token, body) => (await h.call("/api/messages", token, body)).r.status;
+  assert.equal(await refused("x".repeat(43), { to: "host", text: "hi" }), 401);
+  assert.equal(await refused(phone.token, { to: phone.device, text: "hi" }), 400);
+  assert.equal(await refused(phone.token, { to: "f".repeat(32), text: "hi" }), 400);
+  assert.equal(await refused(phone.token, { to: "host", text: "   " }), 400);
+  assert.equal(await refused(phone.token, { to: "host", text: "x".repeat(32001) }), 400);
+  assert.equal(await refused(phone.token, { to: "host", text: "x".repeat(170 * 1024) }), 413);
+
+  // Nothing about the texts reaches the disk.
+  const files = await readdir(h.data, { recursive: true, withFileTypes: true });
+  for (const f of files.filter((x) => x.isFile())) {
+    const content = await read(path.join(f.parentPath ?? f.path, f.name), "utf8");
+    assert.equal(content.includes("482913") || content.includes("Bluebird"), false, f.name);
+  }
+
+  // Clearing empties only this device's copy.
+  assert.equal((await h.call("/api/messages/clear", phone.token, {})).r.status, 200);
+  assert.equal((await h.call("/api/messages", phone.token)).body.messages.length, 0);
+  assert.equal((await h.call("/api/messages", h.hostToken)).body.messages.length, 2);
+
+  // At most 60 texts a minute from one device (8 were counted above).
+  let limited = 0;
+  for (let i = 0; i < 60; i++)
+    if ((await refused(phone.token, { to: "host", text: "n" + i })) === 429) limited++;
+  assert.ok(limited > 0, "rate limit applies");
+});

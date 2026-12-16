@@ -7,6 +7,7 @@ import {
   type Snapshot,
   type Transfer,
 } from "./client";
+import { validMessage, type Message } from "./messages";
 
 type Source = { file: File; digest?: string; hashing?: AbortController };
 
@@ -47,6 +48,7 @@ export class Nearby {
     private connection: (v: boolean) => void,
     paired: () => void,
     onJoinRequest?: (r: JoinRequest) => void,
+    private onMessages?: (list: Message[], incoming?: Message) => void,
   ) {
     this.batchSize = chunk;
     this.socket = io({
@@ -57,6 +59,24 @@ export class Nearby {
     this.socket.on("connect", () => {
       connection(true);
       void this.refresh().catch((e) => notice(describe(e)));
+      void this.loadMessages();
+    });
+    this.socket.on("message", (m: Message, ack?: () => void) => {
+      ack?.();
+      if (!validMessage(m) || this.messages.some((x) => x.id === m.id)) return;
+      this.messages.push(m);
+      this.messages = this.messages.slice(-100);
+      this.onMessages?.([...this.messages], m);
+    });
+    this.socket.on("message-status", (s: { id?: string; state?: string }) => {
+      if (s?.state !== "delivered" || typeof s.id !== "string") return;
+      const mine = this.messages.find((x) => x.id === s.id);
+      // The notice can beat the reply to our own request; keep it for when that reply lands.
+      if (!mine) this.deliveredEarly.add(s.id);
+      else if (mine.state !== "delivered") {
+        mine.state = "delivered";
+        this.onMessages?.([...this.messages]);
+      }
     });
     this.socket.on("connect_error", () => connection(false));
     this.socket.on("disconnect", () => connection(false));
@@ -80,6 +100,59 @@ export class Nearby {
       if (!this.socket.connected || !this.reachable || (active && Date.now() - this.snapshotAt > 12_000))
         void this.refresh().catch(() => this.connection(false));
     }, 2500);
+  }
+  // Texts between this device and the others paired with the laptop. The laptop keeps them in
+  // memory for an hour, so a reconnecting device gets what arrived while it was away.
+  messages: Message[] = [];
+  private deliveredEarly = new Set<string>();
+  private async loadMessages() {
+    try {
+      const r = await request<{ messages: Message[] }>("/api/messages", this.token);
+      if (this.closed) return;
+      // Keep local texts that are still being sent or failed; the laptop's copy wins otherwise.
+      const local = this.messages.filter((m) => m.state === "sending" || m.state === "failed");
+      const known = new Set(r.messages.map((m) => m.id));
+      this.messages = [...r.messages.filter(validMessage), ...local.filter((m) => !known.has(m.id))];
+      this.onMessages?.([...this.messages]);
+    } catch {}
+  }
+  async sendMessage(to: string, text: string, secret = false) {
+    const draft: Message = {
+      id: crypto.randomUUID(),
+      from: this.state?.device || "",
+      to,
+      text,
+      secret,
+      at: Date.now(),
+      state: "sending",
+    };
+    this.messages.push(draft);
+    this.onMessages?.([...this.messages]);
+    try {
+      const r = await request<{ message: Message }>("/api/messages", this.token, { to, text, secret });
+      // The laptop's copy replaces the draft; a delivery notice may already have arrived for it.
+      const sent = r.message;
+      if (this.deliveredEarly.delete(sent.id)) sent.state = "delivered";
+      const i = this.messages.findIndex((m) => m.id === draft.id);
+      if (!this.messages.some((m) => m.id === sent.id)) this.messages.splice(i, 1, sent);
+      else this.messages.splice(i, 1);
+    } catch (e) {
+      draft.state = "failed";
+      this.onMessages?.([...this.messages]);
+      throw e;
+    }
+    this.onMessages?.([...this.messages]);
+  }
+  async retryMessage(id: string) {
+    const failed = this.messages.find((m) => m.id === id && m.state === "failed");
+    if (!failed) return;
+    this.messages = this.messages.filter((m) => m !== failed);
+    await this.sendMessage(failed.to, failed.text, failed.secret);
+  }
+  async clearMessages() {
+    this.messages = [];
+    this.onMessages?.([]);
+    await request("/api/messages/clear", this.token, {});
   }
   // Host only: answer a device that entered the invite's join code.
   async decide(id: string, allow: boolean) {
