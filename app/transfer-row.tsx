@@ -5,11 +5,14 @@ import {
   ArrowUpRight,
   Check,
   Download,
+  Eye,
   Pause,
   Play,
   X,
 } from "lucide-react";
 import { describe, size, type Transfer } from "../lib/client";
+import { kindOf } from "../lib/preview";
+import { KindIcon } from "./file-kind";
 export type Verification =
   | { bytes: number; error?: never }
   | { error: string; bytes?: never };
@@ -23,6 +26,8 @@ type Props = {
   action: (op: string) => Promise<void>;
   choose: (f: File) => Promise<void>;
   save: () => void;
+  // Opens the file in the preview viewer, when this device can see its bytes.
+  preview?: () => void;
 };
 const completionDate = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -51,6 +56,7 @@ export default function TransferRow({
   action,
   choose,
   save,
+  preview,
 }: Props) {
   const incoming = t.recipient === me,
     picker = useRef<HTMLInputElement>(null);
@@ -130,8 +136,11 @@ export default function TransferRow({
     <article className="history-row stack">
       <div className="row transfer-head" style={{ justifyContent: "space-between" }}>
         <div className="row transfer-info">
-          <span className="card-icon">
-            {incoming ? <ArrowDownLeft /> : <ArrowUpRight />}
+          <span className="row-kind">
+            <KindIcon kind={kindOf(t.name, t.type)} />
+            <span className={"row-direction " + (incoming ? "in" : "out")} aria-label={incoming ? "Incoming" : "Outgoing"}>
+              {incoming ? <ArrowDownLeft /> : <ArrowUpRight />}
+            </span>
           </span>
           <div className="transfer-text">
             <strong style={{ overflowWrap: "anywhere" }}>{t.name}</strong>
@@ -252,6 +261,12 @@ export default function TransferRow({
           <button className="ghost" disabled={!!pending} onClick={() => void control("Cancelling…", () => action("cancel"))}>
             <X />
             {incoming && t.state === "offered" ? "Decline" : "Cancel"}
+          </button>
+        )}
+        {preview && (
+          <button className="secondary" onClick={preview}>
+            <Eye />
+            Preview
           </button>
         )}
         {((savedCopy && checked === undefined) || (incoming && remote && verified)) && (

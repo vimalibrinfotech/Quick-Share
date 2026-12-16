@@ -936,6 +936,7 @@ export class Remote {
       updated: Date.now(),
     };
     this.sources.set(id, file);
+    this.sent.set(id, file);
     this.items.set(id, t);
     this.post({ op: "offer", item: t });
     this.publish();
@@ -944,6 +945,7 @@ export class Remote {
     if (file.size !== t.size || (await checksum(file)) !== t.expected)
       throw Error("Select the original file.");
     this.sources.set(t.id, file);
+    this.sent.set(t.id, file);
     void this.pump();
   }
   async action(t: Transfer, op: string) {
@@ -981,6 +983,12 @@ export class Remote {
     } else return;
     this.publish();
     this.sendStatus(t);
+  }
+  // Files this device sent, kept for previews after the transfer finishes.
+  sent = new Map<string, File>();
+  // A received file, from browser storage.
+  async file(t: Transfer) {
+    return (await fileHandle(t.id)).getFile();
   }
   async save(t: Transfer) {
     const picker = (

@@ -89,7 +89,9 @@ test("two hotspot guests can share a file using a recipient-scoped download cook
   const granted = await h.call(file + "/ticket", receiver.token, {});
   assert.equal(granted.r.status, 200);
   const setCookie = granted.r.headers.get("set-cookie");
-  assert.ok(setCookie.includes("HttpOnly") && setCookie.includes("Path=" + granted.body.path));
+  // One ticket covers this file's download and preview links, and nothing else.
+  assert.ok(setCookie.includes("HttpOnly") && setCookie.includes("Path=" + file + "/;"));
+  assert.ok(granted.body.path.startsWith(file + "/"));
   const cookie = setCookie.split(";")[0];
   const downloaded = await h.send(h.base + granted.body.path, { headers: { cookie } });
   assert.equal(downloaded.status, 200);
@@ -372,4 +374,67 @@ test("texts between paired devices reach the recipient, report delivery and stay
   for (let i = 0; i < 60; i++)
     if ((await refused(phone.token, { to: "host", text: "n" + i })) === 429) limited++;
   assert.ok(limited > 0, "rate limit applies");
+});
+
+test("previews stream a received file inline, safely typed, only to its receiver", async (t) => {
+  const h = await harness({ listen: process.env.VELORA_TEST_TRANSPORT === "tcp" });
+  t.after(h.cleanup);
+  const phone = await h.join(),
+    other = await h.join();
+  // Sends bytes from one device to another and returns the transfer's API path.
+  const deliver = async (from, to, toToken, name, bytes) => {
+    const offer = await h.call("/api/files", from, {
+      recipient: to, name, size: bytes.length, expected: sha(bytes),
+    });
+    const file = "/api/files/" + offer.body.id;
+    await h.call(file + "/action", toToken, { action: "accept" });
+    await h.call(file + "/chunk?offset=0", from, undefined, {
+      method: "PUT", body: bytes, headers: { "content-type": "application/octet-stream" },
+    });
+    await h.call(file + "/finish", from, { sha256: sha(bytes) });
+    return file;
+  };
+  const png = Buffer.from(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000" +
+      "1f15c4890000000d49444154789c6360f80f000001010000a1c5a5f50000000049454e44ae426082",
+    "hex",
+  );
+
+  // The laptop previews a photo it received and saved.
+  const photo = await deliver(phone.token, "host", h.hostToken, "photo.png", png);
+  const ticket = await h.call(photo + "/ticket", h.hostToken, {});
+  assert.equal(ticket.r.status, 200);
+  const cookie = ticket.r.headers.get("set-cookie").split(";")[0];
+  const shown = await h.send(h.base + photo + "/preview", { headers: { cookie } });
+  assert.equal(shown.status, 200);
+  assert.equal(shown.headers.get("content-type"), "image/png");
+  assert.match(shown.headers.get("content-disposition"), /^inline;/);
+  assert.match(shown.headers.get("content-security-policy"), /^sandbox;/);
+  assert.deepEqual(Buffer.from(await shown.arrayBuffer()), png);
+  const part = await h.send(h.base + photo + "/preview", { headers: { cookie, range: "bytes=0-7" } });
+  assert.equal(part.status, 206);
+  assert.equal((await part.arrayBuffer()).byteLength, 8);
+  // Another device cannot preview it, with or without a ticket of its own: the laptop does
+  // not even confirm the transfer exists.
+  const denied = (status) => assert.ok([403, 404].includes(status), "got " + status);
+  denied((await h.call(photo + "/ticket", other.token, {})).r.status);
+  denied((await h.call(photo + "/preview", other.token)).r.status);
+  assert.equal((await h.send(h.base + photo + "/preview")).status, 401);
+
+  // A page is never served as a page.
+  const page = await deliver(phone.token, "host", h.hostToken, "page.html", Buffer.from("<script>alert(1)</script>"));
+  const pageTicket = await h.call(page + "/ticket", h.hostToken, {});
+  const pageCookie = pageTicket.r.headers.get("set-cookie").split(";")[0];
+  const pageShown = await h.send(h.base + page + "/preview", { headers: { cookie: pageCookie } });
+  assert.equal(pageShown.headers.get("content-type"), "application/octet-stream");
+
+  // A phone previews the laptop's waiting copy before saving it, with its download ticket.
+  const doc = await deliver(h.hostToken, phone.device, phone.token, "notes.pdf", Buffer.from("%PDF-1.4 test"));
+  const phoneTicket = await h.call(doc + "/ticket", phone.token, {});
+  const phoneCookie = phoneTicket.r.headers.get("set-cookie").split(";")[0];
+  const phoneShown = await h.send(h.base + doc + "/preview", { headers: { cookie: phoneCookie } });
+  assert.equal(phoneShown.status, 200);
+  assert.equal(phoneShown.headers.get("content-type"), "application/pdf");
+  // The same cookie still downloads it.
+  assert.equal((await h.send(h.base + doc + "/download", { headers: { cookie: phoneCookie } })).status, 200);
 });

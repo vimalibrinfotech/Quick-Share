@@ -258,7 +258,9 @@ export async function startLocal(options = {}) {
             : { state: "denied" },
         );
       }
-      const download = /^\/api\/files\/([a-f0-9]{32})\/download$/.exec(p);
+      // Download and preview links can carry a cookie ticket instead of a bearer token, so the
+      // browser can fetch them directly (a Save link, an <img> or a <video>).
+      const download = /^\/api\/files\/([a-f0-9]{32})\/(download|preview)$/.exec(p);
       const bearer = req.headers.authorization?.replace(/^Bearer /, "");
       const grant = download && tickets.get(download[1]);
       const cookie = /\bqrfile=([A-Za-z0-9_-]{43})(?:;|$)/.exec(
@@ -394,14 +396,17 @@ export async function startLocal(options = {}) {
         return json(res, inbox.offer(device, body.recipient, body), 201);
       }
       const match =
-        /^\/api\/files\/([a-f0-9]{32})\/(chunk|finish|verify|action|download|ticket)$/.exec(
+        /^\/api\/files\/([a-f0-9]{32})\/(chunk|finish|verify|action|download|preview|ticket)$/.exec(
           p,
         );
       if (!match) fail(404, "Unknown endpoint.");
       const t = inbox.get(match[1], device),
         op = match[2];
       if (op === "ticket" && m === "POST") {
-        if (t.recipient !== device || t.state !== "ready")
+        if (
+          !(t.recipient === device && t.state === "ready") &&
+          !inbox.previewFile(t, device)
+        )
           fail(403, "Receiver access required.");
         const ticket = secret(),
           path = "/api/files/" + t.id + "/download";
@@ -414,8 +419,9 @@ export async function startLocal(options = {}) {
           "set-cookie",
           "qrfile=" +
             ticket +
-            "; HttpOnly; SameSite=Strict; Path=" +
-            path +
+            "; HttpOnly; SameSite=Strict; Path=/api/files/" +
+            t.id +
+            "/" +
             "; Max-Age=86400",
         );
         return json(res, { path });
@@ -437,6 +443,8 @@ export async function startLocal(options = {}) {
       }
       if (op === "download" && ["HEAD", "GET"].includes(m))
         return inbox.download(t, device, req, res);
+      if (op === "preview" && ["HEAD", "GET"].includes(m))
+        return inbox.preview(t, device, req, res);
       if (m !== "POST") fail(405, "Method unavailable.");
       const body = await jsonBody(req);
       if (op === "action")

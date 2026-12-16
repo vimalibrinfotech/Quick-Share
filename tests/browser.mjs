@@ -1,3 +1,4 @@
+import { files as fixtureFiles, png as fixturePng } from "./fixtures.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -51,6 +52,35 @@ async function text(from, to, message, check) {
   await to.getByText(message, { exact: true }).waitFor({ timeout: 15000 });
   if (check) await check(to);
   await from.getByLabel("Delivered").last().waitFor({ timeout: 15000 });
+}
+// Waits for the open preview to show what each kind of file should show.
+const previewChecks = {
+  "chart.png": (p) =>
+    p.waitForFunction(() => document.querySelector(".viewer img")?.naturalWidth > 0),
+  "report.pdf": async (p) => {
+    await p.locator(".viewer").getByText("Page 1 / 1").waitFor({ timeout: 20000 });
+    await p.locator(".viewer .pdf-page.drawn").waitFor({ timeout: 20000 });
+  },
+  "report.docx": async (p) => {
+    await p.locator(".viewer-doc").getByText("Quarterly report").waitFor({ timeout: 20000 });
+    assert.equal(await p.locator(".viewer-doc script").count(), 0);
+  },
+  "budget.xlsx": async (p) => {
+    await p.locator(".viewer").getByText("Laptop stand").waitFor();
+    await p.locator(".viewer").getByRole("tab", { name: "Notes" }).click();
+    await p.locator(".viewer").getByText("Second sheet cell").waitFor();
+  },
+  "bundle.zip": (p) => p.locator(".viewer").getByText("readme.txt").waitFor(),
+  "cities.csv": (p) => p.locator(".viewer").getByText("21,000,000").waitFor(),
+  "notes.md": (p) => p.locator(".viewer .md-h1", { hasText: "Trip notes" }).waitFor(),
+  "page.html": (p) => p.locator(".viewer-text", { hasText: "<script>" }).waitFor(),
+};
+async function previewed(p, name) {
+  await previewChecks[name](p);
+  // Nothing a previewed file contains may run.
+  assert.equal(await p.evaluate(() => window.pwned), undefined);
+  await p.keyboard.press("Escape");
+  await p.locator(".viewer").waitFor({ state: "detached" });
 }
 async function accept(p, name) {
   const row = p.locator("article").filter({ hasText: name });
@@ -113,6 +143,13 @@ try {
     );
     for (const p of [host, guest]) await p.getByRole("button", { name: "Workspace" }).click();
     console.log("Nearby messages delivered in both directions.");
+    // The laptop previews a photo the phone sent and it saved.
+    await select(guest, "chart.png", fixturePng);
+    const photo = await accept(host, "chart.png");
+    await photo.getByText("Verified", { exact: true }).waitFor();
+    await photo.getByRole("button", { name: "Preview" }).click();
+    await previewed(host, "chart.png");
+    console.log("Nearby preview of a received photo works.");
     // A second laptop joins by opening the host address and typing the code; the host allows it.
     await host.getByRole("button", { name: "Generate QR" }).click();
     const code = (await host.getByLabel("Join code").innerText()).replace(/\s/g, "");
@@ -189,6 +226,21 @@ try {
       await text(b, a, "Guide: https://example.com/guide", (p) =>
         p.getByRole("link", { name: "Open" }).first().waitFor(),
       );
+      // Previews: the sender checks a chosen file before sending, the receiver opens each one.
+      for (const p of [a, b]) await p.getByRole("button", { name: "Workspace" }).click();
+      const fixtures = fixtureFiles();
+      await a.getByLabel("Choose files to send").setInputFiles(fixtures);
+      await a.getByRole("button", { name: "Preview chart.png" }).click();
+      await previewed(a, "chart.png");
+      await a.getByRole("button", { name: "Send files", exact: true }).click();
+      for (const f of fixtures) {
+        const row = await accept(b, f.name);
+        await row.getByText("Verified", { exact: true }).waitFor({ timeout: 60000 });
+      }
+      for (const f of fixtures) {
+        await b.locator("article").filter({ hasText: f.name }).getByRole("button", { name: "Preview" }).click();
+        await previewed(b, f.name);
+      }
     }
   }
   await Promise.all([
@@ -202,6 +254,7 @@ try {
       joinedByCode: 1,
       viaServerPipe: 1,
       textsDelivered: pairs * 2 + 2,
+      previewsChecked: fixtureFiles().length + 2,
       bytesEachDirection: bytes.length,
       elapsedSeconds: (Date.now() - start) / 1000,
     }),

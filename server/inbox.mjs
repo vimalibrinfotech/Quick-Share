@@ -11,6 +11,66 @@ import { open, link, copyFile, unlink, stat, statfs } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { id, safeName, fail, readJSON, saveJSON, DAY } from "./util.mjs";
 
+const PREVIEW_TYPES = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  svg: "image/svg+xml",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  ogv: "video/ogg",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  pdf: "application/pdf",
+};
+const encodeName = (name) => encodeURIComponent(name).replace(/'/g, "%27");
+
+// Streams a file, honouring a single byte range so media can seek.
+async function serve(file, req, res, headers) {
+  const { size } = await stat(file);
+  let start = 0,
+    end = size - 1,
+    status = 200;
+  if (req.headers.range) {
+    const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
+    if (m) {
+      start = Number(m[1]);
+      end = m[2] ? Math.min(Number(m[2]), end) : end;
+    }
+    if (!m || !Number.isSafeInteger(start) || start > end || start >= size) {
+      res.writeHead(416, { "content-range": "bytes */" + size });
+      res.end();
+      return;
+    }
+    status = 206;
+    res.setHeader("content-range", "bytes " + start + "-" + end + "/" + size);
+  }
+  res.writeHead(status, {
+    "accept-ranges": "bytes",
+    "content-length": Math.max(0, end - start + 1),
+    "cache-control": "private, no-store",
+    ...headers,
+  });
+  if (!size || req.method === "HEAD") return res.end();
+  const stream = createReadStream(file, { start, end });
+  res.on("close", () => stream.destroy());
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
 const validDigest = (value) =>
   typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 
@@ -318,39 +378,30 @@ export class Inbox {
   async download(t, actor, req, res) {
     if (actor !== t.recipient || t.state !== "ready")
       fail(403, "Download is unavailable.");
-    const { size } = await stat(t.partial);
-    let start = 0,
-      end = size - 1,
-      status = 200;
-    if (req.headers.range) {
-      const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
-      if (m) {
-        start = Number(m[1]);
-        end = m[2] ? Math.min(Number(m[2]), end) : end;
-      }
-      if (!m || !Number.isSafeInteger(start) || start > end || start >= size) {
-        res.writeHead(416, { "content-range": "bytes */" + size });
-        res.end();
-        return;
-      }
-      status = 206;
-      res.setHeader("content-range", "bytes " + start + "-" + end + "/" + size);
-    }
-    res.writeHead(status, {
+    await serve(t.partial, req, res, {
       "content-type": "application/octet-stream",
-      "content-disposition":
-        "attachment; filename*=UTF-8''" +
-        encodeURIComponent(t.name).replace(/'/g, "%27"),
-      "accept-ranges": "bytes",
-      "content-length": Math.max(0, end - start + 1),
-      "cache-control": "private, no-store",
+      "content-disposition": "attachment; filename*=UTF-8''" + encodeName(t.name),
       etag: '"' + t.sha256 + '"',
     });
-    if (!size || req.method === "HEAD") return res.end();
-    const stream = createReadStream(t.partial, { start, end });
-    res.on("close", () => stream.destroy());
-    stream.on("error", () => res.destroy());
-    stream.pipe(res);
+  }
+  // The file a device may look at inside the app: a phone's copy waiting on the laptop, or a
+  // file the laptop itself received and saved.
+  previewFile(t, actor) {
+    if (actor === t.recipient && t.state === "ready") return t.partial;
+    if (actor === "host" && t.recipient === "host" && t.state === "verified" && t.target && existsSync(t.target))
+      return t.target;
+    return null;
+  }
+  async preview(t, actor, req, res) {
+    const file = this.previewFile(t, actor);
+    if (!file) fail(403, "Preview is unavailable.");
+    await serve(file, req, res, {
+      // Only media and PDF get their own type; anything else (HTML too) stays plain bytes.
+      "content-type": PREVIEW_TYPES[path.extname(t.name).slice(1).toLowerCase()] || "application/octet-stream",
+      "content-disposition": "inline; filename*=UTF-8''" + encodeName(t.name),
+      // Opened directly, a preview can show itself but run nothing.
+      "content-security-policy": "sandbox; default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'",
+    });
   }
   prune() {
     for (const [key, t] of this.items) {

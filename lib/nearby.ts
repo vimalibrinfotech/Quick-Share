@@ -223,8 +223,16 @@ export class Nearby {
       expected: null,
     });
     this.sources.set(t.id, { file });
+    this.sent.set(t.id, file);
     this.merge(t);
     void this.pump();
+  }
+  // Files this device sent, kept for previews after the transfer finishes.
+  sent = new Map<string, File>();
+  // The laptop's copy of a file for this device: a ticket cookie, then a streamable URL.
+  async previewUrl(t: Transfer) {
+    await request("/api/files/" + t.id + "/ticket", this.token, {});
+    return "/api/files/" + t.id + "/preview";
   }
   async reselect(t: Transfer, file: File) {
     if (file.size !== t.size)
@@ -233,6 +241,7 @@ export class Nearby {
     if (t.expected && digest !== t.expected)
       throw Error("Choose the same original file to resume.");
     this.sources.set(t.id, { file, digest });
+    this.sent.set(t.id, file);
     await this.refresh();
     void this.pump();
   }

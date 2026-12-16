@@ -7,6 +7,8 @@ import { errorResponse, fail } from "./util.mjs";
 const types = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
+  // The PDF preview's worker is an ES module, which browsers only run with a script type.
+  ".mjs": "text/javascript",
   ".css": "text/css",
   ".svg": "image/svg+xml",
   ".json": "application/json",

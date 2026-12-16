@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   Check,
@@ -49,7 +49,9 @@ import { Remote } from "../lib/remote";
 import { Scanner } from "./scanner";
 import TransferRow, { type Verification } from "./transfer-row";
 import Messages from "./messages";
-import { preview, type Message } from "../lib/messages";
+import Viewer, { type PreviewSource } from "./viewer";
+import { FileChip } from "./file-kind";
+import { preview as messagePreview, type Message } from "../lib/messages";
 
 export default function Page() {
   const [cfg, setCfg] = useState<Config>(),
@@ -79,6 +81,9 @@ export default function Page() {
     [nearbyHelp, setNearbyHelp] = useState(false),
     // Send by link: the other device has connected at least once, so the invite is used up.
     [joined, setJoined] = useState(false);
+  // The file open in the preview viewer.
+  const [preview, setPreview] = useState<PreviewSource>();
+  const closePreview = useCallback(() => setPreview(undefined), []);
   const [messages, setMessages] = useState<Message[]>([]),
     [unread, setUnread] = useState(0),
     [toast, setToast] = useState<Message>();
@@ -416,6 +421,25 @@ export default function Page() {
       checking.current.delete(t.id);
     }
   }
+  // What this device can show of a transfer: its own sent file, a received file in browser
+  // storage, or the laptop's copy (Nearby). Nothing once a phone has saved its copy away.
+  function previewOf(t: Transfer): PreviewSource | undefined {
+    const base = { name: t.name, size: t.size, type: t.type };
+    if (isRemote) {
+      const r = remote.current;
+      if (!r) return;
+      if (t.recipient === me && t.state === "verified")
+        return { ...base, load: () => r.file(t), save: () => void run(() => r.save(t)) };
+      const file = r.sent.get(t.id);
+      return file && { ...base, load: async () => file };
+    }
+    const l = local.current;
+    if (!l) return;
+    const file = l.sent.get(t.id);
+    if (file && t.sender === me) return { ...base, load: async () => file };
+    if (t.recipient === me && (t.state === "ready" || (me === "host" && t.state === "verified")))
+      return { ...base, load: () => l.previewUrl(t) };
+  }
   const activeInvite =
     invite && invite.expires > clock && (!isRemote || (!online && !joined));
   const transfers = (
@@ -444,6 +468,10 @@ export default function Page() {
             action={(op) => (isRemote ? remote.current! : local.current!).action(t, op)}
             verification={verifications[t.id]}
             choose={(file) => chooseTransferFile(t, file)}
+            preview={(() => {
+              const source = previewOf(t);
+              return source ? () => setPreview(source) : undefined;
+            })()}
             save={() =>
               void run(async () => {
                 if (isRemote) await remote.current!.save(t);
@@ -985,20 +1013,33 @@ export default function Page() {
                     }}
                   />
                   {files.length > 0 && (
-                    <div className="row">
-                      <small>
-                        {files
-                          .slice(0, 2)
-                          .map((f) => f.name)
-                          .join(", ")}
-                      </small>
-                      <button
-                        className="ghost"
-                        disabled={!!working}
-                        onClick={() => setFiles([])}
-                      >
-                        Clear
-                      </button>
+                    <div className="file-chips">
+                      <div className="file-chips-list">
+                      {files.map((f, i) => (
+                        <FileChip
+                          key={i + ":" + f.name + ":" + f.size + ":" + f.lastModified}
+                          file={f}
+                          disabled={!!working}
+                          onPreview={() =>
+                            setPreview({ name: f.name, size: f.size, type: f.type, load: async () => f })
+                          }
+                          onRemove={() => setFiles((prev) => prev.filter((x) => x !== f))}
+                        />
+                      ))}
+                      </div>
+                      <div className="file-chips-foot">
+                        <small>
+                          {files.length} {files.length === 1 ? "file" : "files"} ·{" "}
+                          {size(files.reduce((n, f) => n + f.size, 0))}
+                        </small>
+                        <button
+                          className="ghost"
+                          disabled={!!working}
+                          onClick={() => setFiles([])}
+                        >
+                          Clear all
+                        </button>
+                      </div>
                     </div>
                   )}
                   <label>
@@ -1194,6 +1235,7 @@ export default function Page() {
         </div>
       </main>
       {scan && <Scanner close={() => setScan(false)} />}
+      {preview && <Viewer source={preview} close={closePreview} />}
       {toast && (
         <div className="message-toast" role="status">
           <span className="message-toast-icon">
@@ -1204,7 +1246,7 @@ export default function Page() {
               New message
               {!isRemote && toast.fromName ? " from " + toast.fromName : ""}
             </strong>
-            <p>{preview(toast)}</p>
+            <p>{messagePreview(toast)}</p>
           </div>
           <button className="primary" onClick={() => setTab("Messages")}>
             View
