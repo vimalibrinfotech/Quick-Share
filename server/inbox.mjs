@@ -212,27 +212,43 @@ export class Inbox {
     return this.view(t);
   }
   // Accepts, or declines and cancels, the files of a batch in one go.
-  async batch(actor, id, op) {
-    const items = [...this.items.values()].filter(
+  batchFiles(actor, id) {
+    return [...this.items.values()].filter(
       (t) => t.batch?.id === id && (t.sender === actor || t.recipient === actor),
     );
+  }
+  async batch(actor, id, op) {
+    const items = this.batchFiles(actor, id);
     if (!items.length) fail(404, "Transfer not found.");
     if (op === "accept") {
-      const mine = items.filter((t) => t.recipient === actor);
-      if (!mine.length) fail(403, "Receiver access required.");
-      const waiting = mine.filter((t) => t.state === "offered");
+      const mine = () =>
+        [...this.items.values()].filter((t) => t.batch?.id === id && t.recipient === actor);
+      if (!mine().length) fail(403, "Receiver access required.");
       const disk = await statfs(actor === "host" ? this.destination : this.root);
-      if (disk.bavail * disk.bsize < waiting.reduce((n, t) => n + t.size, 0))
-        fail(507, "Not enough disk space.");
-      for (const t of mine) t.batchAccepted = true;
-      if (!waiting.length) this.record(mine[0]);
-      for (const t of waiting) await this.action(t, actor, "accept");
+      const need = mine()
+        .filter((t) => t.state === "offered")
+        .reduce((n, t) => n + t.size, 0);
+      if (disk.bavail * disk.bsize < need) fail(507, "Not enough disk space.");
+      // Look again after the disk check: files offered meanwhile are part of the answer too.
+      const now = mine();
+      for (const t of now) t.batchAccepted = true;
+      const waiting = now.filter((t) => t.state === "offered");
+      if (!waiting.length) this.record(now[0]);
+      for (const t of waiting)
+        try {
+          await this.action(t, actor, "accept");
+        } catch (e) {
+          // A file of the batch offered meanwhile may have started by itself already.
+          if (t.state === "offered") throw e;
+        }
+      items.splice(0, items.length, ...this.batchFiles(actor, id));
     } else if (op === "cancel") {
+      // Clear the answer first, so a file offered during the loop below waits to be asked.
+      const accepted = items.filter((t) => t.batchAccepted);
+      for (const t of items) delete t.batchAccepted;
       for (const t of items) {
-        const accepted = t.batchAccepted;
-        delete t.batchAccepted;
         if (LIVE.includes(t.state)) await this.action(t, actor, "cancel");
-        else if (accepted) this.record(t);
+        else if (accepted.includes(t)) this.record(t);
       }
     } else fail(400, "Unknown action.");
     return items.map((t) => this.view(t));

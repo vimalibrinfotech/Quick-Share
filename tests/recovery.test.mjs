@@ -124,3 +124,23 @@ test("an abandoned upload releases its lock on inactivity or recipient cancellat
   assert.equal(item.state, "cancelled");
   await assert.rejects(readFile(item.partial), { code: "ENOENT" });
 });
+
+test("a file offered while a batch is being accepted is accepted with it", async (t) => {
+  const top = await mkdtemp(path.join(os.tmpdir(), "velora-batch-"));
+  t.after(() => rm(top, { recursive: true, force: true }));
+  const inbox = new Inbox(path.join(top, "state"), path.join(top, "downloads"), GiB, 1024, () => {});
+  const batch = { id: "0f8fad5b-d9cb-469f-a165-70867728950e", count: 3, bytes: 3 };
+  const offer = (name) => inbox.offer("phone", "host", { name, size: 1, expected: null, batch });
+  await offer("one.jpg");
+  // The answer waits on the disk check; a second file lands in that gap, a third after it.
+  const answering = inbox.batch("host", batch.id, "accept");
+  const late = await offer("two.jpg");
+  assert.equal(late.state, "offered");
+  const answer = await answering;
+  assert.deepEqual(answer.map((x) => [x.name, x.state]).sort(), [["one.jpg", "active"], ["two.jpg", "active"]]);
+  assert.equal((await offer("three.jpg")).state, "active");
+  // Declining clears the answer before anything else, so nothing offered meanwhile starts.
+  const declining = inbox.batch("phone", batch.id, "cancel");
+  assert.equal((await offer("four.jpg")).state, "offered");
+  await declining;
+});

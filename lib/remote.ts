@@ -1048,18 +1048,22 @@ export class Remote {
   }
   // Accepts every file of a batch, and the ones still on their way.
   async acceptBatch(id: string) {
-    const items = this.batchItems(id).filter((t) => t.recipient === this.room.role);
+    const mine = () => this.batchItems(id).filter((t) => t.recipient === this.room.role);
+    const items = mine();
     const batch = items[0]?.batch;
     if (!batch) return;
-    const waiting = items.filter((t) => t.state === "offered");
     const coming = Math.max(0, batch.bytes - items.reduce((n, t) => n + t.size, 0));
-    await this.ensureSpace(waiting.reduce((n, t) => n + t.size, 0) + coming);
+    await this.ensureSpace(
+      items.filter((t) => t.state === "offered").reduce((n, t) => n + t.size, 0) + coming,
+    );
     this.accepted.add(id);
     this.saveAccepted();
-    for (const t of waiting) {
-      this.begin(t);
-      this.sendStatus(t);
-    }
+    // Look again: files offered while the storage check ran would otherwise wait forever.
+    for (const t of mine())
+      if (t.state === "offered") {
+        this.begin(t);
+        this.sendStatus(t);
+      }
     this.publish();
   }
   // Declines or cancels every unfinished file of a batch.

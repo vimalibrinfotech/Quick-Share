@@ -197,13 +197,25 @@ test("files sent together are accepted once, including ones offered after the an
     bytes: parts.reduce((n, p) => n + p.length, 0),
   };
   await a.send(new File([parts[0]], "one.jpg"), batch);
-  await a.send(new File([parts[1]], "two.jpg"), batch);
-  await wait(() => b.items.size === 2);
+  await wait(() => b.items.size === 1);
   for (const item of b.items.values()) {
     assert.equal(item.state, "offered");
     assert.deepEqual({ ...item.batch }, batch);
   }
-  await b.acceptBatch(batch.id);
+  // The second file lands while the answer is still checking storage: it is not left behind.
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const ensureSpace = b.ensureSpace;
+  b.ensureSpace = async (bytes) => {
+    await gate;
+    return ensureSpace.call(b, bytes);
+  };
+  const answering = b.acceptBatch(batch.id);
+  await a.send(new File([parts[1]], "two.jpg"), batch);
+  await wait(() => b.items.size === 2);
+  b.ensureSpace = ensureSpace;
+  release();
+  await answering;
   // The third file is offered after the receiver said yes to the batch: it starts by itself.
   await a.send(new File([parts[2]], "three.jpg"), batch);
   await wait(
