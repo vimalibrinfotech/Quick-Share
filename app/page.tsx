@@ -1375,7 +1375,15 @@ export default function Page() {
             </strong>
             <p>{messagePreview(toast)}</p>
           </div>
-          <button className="primary" onClick={() => setTab("Messages")}>
+          <button
+            className="primary"
+            onClick={() => {
+              // Close the toast in the same render that opens Messages, so the text never
+              // shows twice.
+              setToast(undefined);
+              setTab("Messages");
+            }}
+          >
             View
           </button>
           <button

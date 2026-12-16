@@ -50,7 +50,12 @@ async function text(from, to, message, check) {
     await to.getByText("New message").first().waitFor({ timeout: 15000 });
     await to.getByRole("button", { name: "View", exact: true }).click();
   }
-  await to.getByText(message, { exact: true }).waitFor({ timeout: 15000 });
+  await to
+    .getByRole("log", { name: "Message history" })
+    .getByText(message, { exact: true })
+    .waitFor({ timeout: 15000 });
+  // Opening Messages from the toast closes it.
+  assert.equal(await to.locator(".message-toast").count(), 0);
   if (check) await check(to);
   await from.getByLabel("Delivered").last().waitFor({ timeout: 15000 });
 }
