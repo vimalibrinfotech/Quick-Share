@@ -1364,8 +1364,6 @@ progress::-moz-progress-bar {
 }
 .bubble-block {
   margin: 0;
-  max-height: 320px;
-  overflow: auto;
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid var(--line);
@@ -1374,8 +1372,95 @@ progress::-moz-progress-bar {
   font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
   font-size: 0.83rem;
   line-height: 1.55;
-  white-space: pre;
+  /* Wrap long lines instead of scrolling sideways, which hides text on phones. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   tab-size: 2;
+}
+/* Panel paragraphs are muted by default; message text should read at full contrast. */
+.chat .bubble p {
+  color: var(--ink);
+}
+.bubble-rich {
+  font-size: 0.95rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.bubble-rich > * {
+  margin: 0 0 0.6em;
+}
+.bubble-rich > :last-child {
+  margin-bottom: 0;
+}
+.bubble-rich .md-h {
+  margin-top: 0.3em;
+  color: var(--ink);
+  font-weight: 700;
+  line-height: 1.3;
+}
+.bubble-rich .md-h1 {
+  font-size: 1.15rem;
+}
+.bubble-rich .md-h2 {
+  font-size: 1.04rem;
+}
+.bubble-rich .md-h3 {
+  font-size: 0.97rem;
+}
+.bubble-rich ul,
+.bubble-rich ol {
+  padding-left: 1.3em;
+}
+/* Tailwind's reset removes list markers; bring them back. */
+.bubble-rich ul {
+  list-style: disc;
+}
+.bubble-rich ol {
+  list-style: decimal;
+}
+.bubble-rich li + li {
+  margin-top: 0.25em;
+}
+.bubble-rich li::marker {
+  color: var(--accent-text);
+}
+.bubble-rich code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 0.85em;
+}
+.bubble-rich a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* Long texts open folded to about fifteen lines, fading out above "Show more". */
+.bubble-body.folded {
+  max-height: 22.5em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent);
+}
+.bubble-more {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  margin-top: -4px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.bubble-more svg {
+  width: 15px;
+  height: 15px;
 }
 .bubble-meta {
   display: inline-flex;

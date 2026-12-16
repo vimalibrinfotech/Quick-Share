@@ -72,9 +72,27 @@ export function findLink(text: string) {
   }
 }
 
-// Multi-line text or KEY=VALUE lines read best in a monospace block.
+// Code-like text reads best in monospace: .env lines, JSON, indented code. Prose with line
+// breaks (paragraphs, lists, headings) stays in the normal font.
+// "key: value" counts only in multi-line text: alone it reads like "OTP: 7391".
+const codeLine = (line: string, multi: boolean) =>
+  /^\s*(export\s+)?[A-Za-z_][\w.-]*\s*=\s*\S*$/.test(line) || // KEY=VALUE
+  (multi && /^\s*[A-Za-z_][\w.-]*:\s*\S*$/.test(line)) || // key: value
+  /^(\s{2,}|\t)\S/.test(line) || // indented
+  /[{};]\s*$|^\s*[{}[\]<]/.test(line) || // braces, semicolons, tags
+  /^\s*(\/\/|#!|\$ )/.test(line); // comments, shebang, shell prompt
 export function isBlock(text: string) {
-  return text.includes("\n") || /^[A-Z][A-Z0-9_]*\s*=/.test(text.trim());
+  const lines = text.split("\n").filter((l) => l.trim());
+  const multi = lines.length > 1;
+  return !!lines.length && lines.filter((l) => codeLine(l, multi)).length / lines.length >= 0.5;
+}
+// Text written in Markdown (headings, lists, **bold**, `code`) is shown formatted.
+export function isMarkdown(text: string) {
+  return /^(#{1,3}\s+\S|\s*[-*•]\s+\S|\s*\d+[.)]\s+\S)|\*\*[^*\n]+\*\*|`[^`\n]+`/m.test(text);
+}
+// Long texts open folded, with a "Show more" button.
+export function isLong(text: string) {
+  return text.length > 900 || text.split("\n").length > 14;
 }
 
 // Short, single-line preview for notifications.

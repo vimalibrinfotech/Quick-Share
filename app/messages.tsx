@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
   ClipboardPaste,
   Clock,
@@ -27,6 +29,8 @@ import {
   findCode,
   findLink,
   isBlock,
+  isLong,
+  isMarkdown,
   type Message,
 } from "../lib/messages";
 
@@ -81,6 +85,86 @@ function Linked({ text }: { text: string }) {
   );
 }
 
+// **bold** and `code` inside a line; everything else keeps clickable links.
+function Inline({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part, i) =>
+        i % 2 === 0 ? (
+          <Linked key={i} text={part} />
+        ) : part.startsWith("**") ? (
+          <strong key={i}>{part.slice(2, -2)}</strong>
+        ) : (
+          <code key={i}>{part.slice(1, -1)}</code>
+        ),
+      )}
+    </>
+  );
+}
+
+// A small, safe Markdown view: headings, bullet and numbered lists, paragraphs. It builds
+// React elements only (no HTML), and Copy still copies the text exactly as it was sent.
+function Rich({ text }: { text: string }) {
+  type Block =
+    | { kind: "h"; level: number; text: string }
+    | { kind: "ul" | "ol"; items: string[] }
+    | { kind: "p"; lines: string[] };
+  const blocks: Block[] = [];
+  for (const line of text.split("\n")) {
+    const heading = /^(#{1,3})\s+(.*)$/.exec(line),
+      bullet = /^\s*[-*•]\s+(.*)$/.exec(line),
+      number = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    const last = blocks[blocks.length - 1];
+    if (heading) blocks.push({ kind: "h", level: heading[1].length, text: heading[2] });
+    else if (bullet || number) {
+      const kind = bullet ? "ul" : "ol",
+        item = (bullet || number)![1];
+      if (last?.kind === kind) last.items.push(item);
+      else blocks.push({ kind, items: [item] });
+    } else if (!line.trim()) blocks.push({ kind: "p", lines: [] });
+    else if (last?.kind === "p" && last.lines.length) last.lines.push(line);
+    else blocks.push({ kind: "p", lines: [line] });
+  }
+  return (
+    <div className="bubble-rich">
+      {blocks.map((b, i) =>
+        b.kind === "h" ? (
+          <p key={i} className={"md-h md-h" + b.level}>
+            <Inline text={b.text} />
+          </p>
+        ) : b.kind === "p" ? (
+          b.lines.length > 0 && (
+            <p key={i}>
+              {b.lines.map((l, j) => (
+                <span key={j}>
+                  {j > 0 && <br />}
+                  <Inline text={l} />
+                </span>
+              ))}
+            </p>
+          )
+        ) : b.kind === "ul" ? (
+          <ul key={i}>
+            {b.items.map((t, j) => (
+              <li key={j}>
+                <Inline text={t} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <ol key={i}>
+            {b.items.map((t, j) => (
+              <li key={j}>
+                <Inline text={t} />
+              </li>
+            ))}
+          </ol>
+        ),
+      )}
+    </div>
+  );
+}
+
 export default function Messages(props: Props) {
   const { messages, me, isRemote, canSend, peerOnline } = props;
   const [draft, setDraft] = useState(""),
@@ -89,6 +173,7 @@ export default function Messages(props: Props) {
     [failure, setFailure] = useState(""),
     [copied, setCopied] = useState(""),
     [revealed, setRevealed] = useState<Set<string>>(new Set()),
+    [expanded, setExpanded] = useState<Set<string>>(new Set()),
     [confirmClear, setConfirmClear] = useState(false);
   const thread = useRef<HTMLDivElement>(null),
     input = useRef<HTMLTextAreaElement>(null),
@@ -261,6 +346,8 @@ export default function Messages(props: Props) {
             const code = hidden ? "" : findCode(m.text);
             const link = hidden ? "" : findLink(m.text);
             const block = isBlock(m.text);
+            const long = isLong(m.text);
+            const folded = long && !expanded.has(m.id);
             const onlyCode = !!code && m.text.replace(/[\s-]/g, "") === code;
             const today = day(m.at);
             const separator = today !== lastDay;
@@ -273,7 +360,7 @@ export default function Messages(props: Props) {
                   </div>
                 )}
                 <div className={"chat-row " + (mine ? "mine" : "theirs")}>
-                  <div className={"bubble " + (block && !hidden ? "wide" : "")}>
+                  <div className={"bubble " + ((block || long) && !hidden ? "wide" : "")}>
                     {!mine && groupNames && (
                       <span className="bubble-from">
                         {props.names[m.from] || m.fromName || "Device"}
@@ -312,14 +399,38 @@ export default function Messages(props: Props) {
                             </button>
                           </div>
                         )}
-                        {!onlyCode &&
-                          (block ? (
-                            <pre className="bubble-block">{m.text}</pre>
-                          ) : (
-                            <p className="bubble-text">
-                              <Linked text={m.text} />
-                            </p>
-                          ))}
+                        {!onlyCode && (
+                          <div className={"bubble-body " + (folded ? "folded" : "")}>
+                            {block ? (
+                              <pre className="bubble-block">{m.text}</pre>
+                            ) : isMarkdown(m.text) ? (
+                              <Rich text={m.text} />
+                            ) : (
+                              <p className="bubble-text">
+                                <Linked text={m.text} />
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {long && !onlyCode && (
+                          <button
+                            className="bubble-more"
+                            aria-expanded={!folded}
+                            onClick={() =>
+                              setExpanded((x) => {
+                                const next = new Set(x);
+                                if (folded) next.add(m.id);
+                                else next.delete(m.id);
+                                return next;
+                              })
+                            }
+                          >
+                            {folded ? <ChevronDown /> : <ChevronUp />}
+                            {folded
+                              ? "Show more · " + m.text.length.toLocaleString() + " characters"
+                              : "Show less"}
+                          </button>
+                        )}
                       </>
                     )}
                     <span className="bubble-meta">

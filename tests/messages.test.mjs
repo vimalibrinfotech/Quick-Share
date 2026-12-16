@@ -13,7 +13,7 @@ vm.runInNewContext(
   }).outputText,
   { exports, URL },
 );
-const { findCode, findLink, isBlock, validMessage, preview, MAX_TEXT } = exports;
+const { findCode, findLink, isBlock, isLong, isMarkdown, validMessage, preview, MAX_TEXT } = exports;
 
 test("one-time codes are found in short texts and nothing else", () => {
   for (const [text, code] of [
@@ -46,7 +46,24 @@ test("links, blocks, previews and message checks", () => {
   assert.equal(findLink("no link here"), "");
   assert.equal(isBlock("A=1\nB=2"), true);
   assert.equal(isBlock("API_KEY=abc"), true);
+  assert.equal(isBlock("# Database\nDB_HOST=localhost\nDB_PORT=5432\nexport TOKEN=abc"), true);
+  assert.equal(isBlock('{\n  "name": "velora",\n  "private": true\n}'), true);
+  assert.equal(isBlock("function hi() {\n  return 1;\n}"), true);
   assert.equal(isBlock("just a note"), false);
+  // Paragraphs, headings and lists are prose, even with line breaks.
+  assert.equal(
+    isBlock("# **Agriculture: The Backbone**\n\nAgriculture is one of the oldest occupations. It feeds people.\n\n- Food\n- Jobs"),
+    false,
+  );
+  assert.equal(isBlock("Hi,\nsee you at 5.\nThanks"), false);
+  assert.equal(isLong("x".repeat(901)), true);
+  assert.equal(isLong("a\n".repeat(20)), true);
+  assert.equal(isLong("short"), false);
+  assert.equal(isMarkdown("# Title\nBody"), true);
+  assert.equal(isMarkdown("Buy:\n- milk\n- eggs"), true);
+  assert.equal(isMarkdown("This is **important**"), true);
+  assert.equal(isMarkdown("Price is 5 * 3 = 15"), false);
+  assert.equal(isMarkdown("#hashtag and plain text"), false);
   const m = { id: "3f2c9a1e-0000-4000-8000-000000000001", from: "owner", to: "guest", text: "hi", secret: false, at: Date.now() };
   assert.equal(validMessage(m), true);
   assert.equal(preview({ ...m, secret: true }), "Secret message");
