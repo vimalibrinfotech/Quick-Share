@@ -591,8 +591,10 @@ export class Inbox {
         await link(source, candidate);
       } catch (e) {
         if (e.code === "EEXIST") continue;
+        // Android's SELinux answers EACCES to a hard link in an app's own folder. A folder that
+        // really cannot be written fails the copy below with EACCES too, so it is still reported.
         if (
-          !["EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "ENOSYS"].includes(
+          !["EACCES", "EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "ENOSYS"].includes(
             e.code,
           )
         )

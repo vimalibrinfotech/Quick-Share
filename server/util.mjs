@@ -1,6 +1,14 @@
 import { randomBytes, createHash } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import { mkdirSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  openSync,
+  fsyncSync,
+  closeSync,
+} from "node:fs";
 import path from "node:path";
 import QRCode from "qrcode-terminal/vendor/QRCode/index.js";
 import levels from "qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel.js";
@@ -38,8 +46,16 @@ export function safeName(name) {
   }
   return result.replace(/[. ]+$/g, "") || "download";
 }
-export function interfaces() {
-  return Object.entries(networkInterfaces()).flatMap(([label, entries]) =>
+// `read` is injectable for tests. Android 11 and later can refuse to list networks
+// ("uv_interface_addresses returned Unknown system error 13"); then there is simply no address to offer.
+export function interfaces(read = networkInterfaces) {
+  let all;
+  try {
+    all = read();
+  } catch {
+    return [];
+  }
+  return Object.entries(all).flatMap(([label, entries]) =>
     (entries || [])
       .filter(
         (i) =>
@@ -54,10 +70,15 @@ export function interfaces() {
 }
 export function saveJSON(file, data) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file + ".new", JSON.stringify(data), {
-    mode: 0o600,
-    flush: true,
-  });
+  // Sync before the rename, so a crash never leaves a half-written file under the real name.
+  // The `flush` option of writeFileSync does this on Node 20.10+, but Node 18 ignores it.
+  const fd = openSync(file + ".new", "w", 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(data));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(file + ".new", file);
 }
 export function readJSON(file, fallback) {

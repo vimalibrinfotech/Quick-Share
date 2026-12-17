@@ -11,6 +11,8 @@
     "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "test:browser": "node tests/browser.mjs",
+    "android:assets": "node scripts/android-assets.mjs",
+    "android:libnode": "node scripts/fetch-libnode.mjs",
     "bench": "node tests/benchmark.mjs",
     "desktop:build": "npm run build && node scripts/package-desktop.mjs"
   },
