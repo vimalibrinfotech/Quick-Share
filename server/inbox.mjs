@@ -92,6 +92,14 @@ export function validBatch(b) {
 }
 // Transfers still waiting for a decision or moving.
 const LIVE = ["offered", "active", "paused"];
+// A tiny photo shown on a request: the same check as lib/thumb.ts validThumb. Anything else
+// (SVG, HTML, too long) is dropped, and the transfer goes ahead without a thumbnail.
+const THUMB_CHARS = 16_000;
+const THUMB_URL = /^data:image\/(?:jpeg|webp|png);base64,[A-Za-z0-9+/]+={0,2}$/;
+export const validThumb = (value) =>
+  typeof value === "string" && value.length <= THUMB_CHARS && THUMB_URL.test(value)
+    ? value
+    : undefined;
 
 export class Inbox {
   constructor(root, destination, maxSize, windowSize, changed, uploadIdleMs = 30_000) {
@@ -106,6 +114,9 @@ export class Inbox {
     this.uploads = new Map();
     // Shared uploads being started by a first accept, so a second accept waits for it.
     this.starting = new Map();
+    // Thumbnails by transfer id. In memory only: a picture of someone's photo is never written
+    // to the laptop's disk, and a restart forgets it.
+    this.thumbs = new Map();
     mkdirSync(root, { recursive: true, mode: 0o700 });
     mkdirSync(destination, { recursive: true });
     for (const name of readdirSync(root).filter((n) =>
@@ -125,7 +136,9 @@ export class Inbox {
   }
   view(t) {
     const { partial, location, target, committing, batchAccepted, ...visible } = t;
-    return visible;
+    // A delivery of a file sent to everyone shares its upload's thumbnail.
+    const thumb = this.thumbs.get(t.via ?? t.id);
+    return thumb ? { ...visible, thumb } : visible;
   }
   list(device) {
     return [...this.items.values()]
@@ -197,6 +210,9 @@ export class Inbox {
   async offer(sender, recipient, data) {
     if (sender === recipient) fail(400, "Choose another device.");
     const t = { id: id(), ...this.checkOffer(sender, data), recipient };
+    // Before the first record(), so the first broadcast already carries it.
+    const thumb = validThumb(data.thumb);
+    if (thumb) this.thumbs.set(t.id, thumb);
     this.record(t);
     return this.followBatch(t);
   }
@@ -226,6 +242,8 @@ export class Inbox {
     const base = this.checkOffer(sender, data);
     const copy = () => ({ ...base, ...(base.batch ? { batch: { ...base.batch } } : {}) });
     const carrier = { id: id(), ...copy(), recipient: "*" };
+    const thumb = validThumb(data.thumb);
+    if (thumb) this.thumbs.set(carrier.id, thumb);
     this.record(carrier);
     for (const recipient of recipients) {
       const d = { id: id(), ...copy(), recipient, via: carrier.id };
@@ -650,6 +668,7 @@ export class Inbox {
         rmSync(t.partial, { force: true });
       rmSync(path.join(this.root, key + ".json"), { force: true });
       this.items.delete(key);
+      this.thumbs.delete(key);
     }
   }
 }

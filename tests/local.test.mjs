@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { harness } from "./harness.mjs";
 import { digestFile } from "../public/digest.js";
@@ -582,4 +582,61 @@ test("a file sent to everyone is uploaded once and every device takes that copy"
   // Each send counts once against the sender's queue, however many devices it goes to.
   for (let i = 0; i < 170; i++)
     assert.equal((await toAll(i + ".jpg")).r.status, 201);
+});
+
+test("a photo request carries a thumbnail that stays in memory and never reaches the disk", async (t) => {
+  const h = await harness({ listen: process.env.VELORA_TEST_TRANSPORT === "tcp" });
+  t.after(h.cleanup);
+  const phone = await h.join(),
+    other = await h.join();
+  const thumb = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP" + "A".repeat(300) + "==";
+  const photo = Buffer.from("not a real photo, only bytes");
+  const offer = (to, body = {}) =>
+    h.call("/api/files", phone.token, { recipient: to, name: "p.jpg", size: photo.length, expected: null, ...body });
+  const seen = async (token, id) => (await h.call("/api/state", token)).body.transfers.find((x) => x.id === id);
+
+  const sent = await offer("host", { thumb });
+  assert.equal(sent.r.status, 201);
+  assert.equal(sent.body.thumb, thumb);
+  // The laptop sees it on the request, and the sender sees it too.
+  assert.equal((await seen(h.hostToken, sent.body.id)).thumb, thumb);
+  assert.equal((await seen(phone.token, sent.body.id)).thumb, thumb);
+  // It survives the upload's progress updates and the accept.
+  const file = "/api/files/" + sent.body.id;
+  const accepted = await h.call(file + "/action", h.hostToken, { action: "accept" });
+  assert.equal(accepted.body.thumb, thumb);
+  await h.call(file + "/chunk?offset=0", phone.token, undefined, {
+    method: "PUT",
+    body: photo.subarray(0, 10),
+    headers: { "content-type": "application/octet-stream" },
+  });
+  assert.equal((await seen(h.hostToken, sent.body.id)).thumb, thumb);
+
+  // Something that is not a small picture is dropped; the request still goes through.
+  for (const bad of [
+    "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+",
+    "data:text/html;base64,PHNjcmlwdD4=",
+    "data:image/jpeg;base64," + "A".repeat(16_100),
+    "<img src=x onerror=alert(1)>",
+    12345,
+  ]) {
+    const result = await offer("host", { thumb: bad });
+    assert.equal(result.r.status, 201);
+    assert.ok(!("thumb" in result.body), String(bad).slice(0, 30));
+  }
+  assert.ok(!("thumb" in (await offer("host")).body));
+
+  // Sent to everyone, every device's copy shows the one thumbnail.
+  const all = await offer("*", { thumb });
+  assert.equal(all.body.thumb, thumb);
+  for (const token of [h.hostToken, other.token]) {
+    const copy = (await h.call("/api/state", token)).body.transfers.find((x) => x.via === all.body.id);
+    assert.equal(copy.thumb, thumb);
+  }
+
+  // A picture of someone's photo is not kept in the laptop's files.
+  const folder = path.join(h.data, "transfers");
+  const saved = await Promise.all((await readdir(folder)).map((n) => readFile(path.join(folder, n)).catch(() => Buffer.alloc(0))));
+  assert.ok(saved.length > 0);
+  assert.ok(saved.every((b) => !b.includes("data:image") && !b.includes("/9j/")));
 });

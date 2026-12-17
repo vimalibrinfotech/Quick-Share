@@ -218,7 +218,7 @@ export class Nearby {
     this.sources.get(t.id)?.hashing?.abort();
     this.sources.delete(t.id);
   }
-  async send(file: File, recipient: string, batch?: Batch) {
+  async send(file: File, recipient: string, batch?: Batch, thumb?: string) {
     const t = await request<Transfer>("/api/files", this.token, {
       recipient,
       name: file.name,
@@ -226,6 +226,7 @@ export class Nearby {
       type: file.type,
       expected: null,
       batch,
+      thumb,
     });
     this.sources.set(t.id, { file });
     this.sent.set(t.id, file);

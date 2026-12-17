@@ -93,7 +93,7 @@ export default function FanoutCard({
   }
   const status = UPLOAD[upload.status] ?? upload.status;
   const thumbs = carriers
-    .filter((t) => kindOf(t.name, t.type) === "image" && local(t))
+    .filter((t) => t.thumb || (kindOf(t.name, t.type) === "image" && local(t)))
     .slice(0, THUMBS);
   const missing = carriers.filter(
     (t) => ["offered", "active", "paused"].includes(t.state) && !hasSource(t),
@@ -130,7 +130,7 @@ export default function FanoutCard({
       {thumbs.length > 0 && (
         <div className="group-strip">
           {thumbs.map((t) => (
-            <Thumb key={t.id} id={t.id} load={local(t)!} name={t.name} open={preview(t)} />
+            <Thumb key={t.id} id={t.id} load={local(t)} src={t.thumb} name={t.name} open={preview(t)} />
           ))}
           {files > thumbs.length && <span className="group-more">+{files - thumbs.length}</span>}
         </div>

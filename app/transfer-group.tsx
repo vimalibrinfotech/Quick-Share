@@ -40,16 +40,31 @@ type Props = {
 const THUMBS = 6;
 const ZIP_LIMIT = 2 ** 32 - 64 * 1024 * 1024;
 
-// A file's photo, when its bytes are on this device. Loaded once per file: the parent
-// re-renders many times a second while files move.
-export function Thumb({ id, load, name, open }: { id: string; load: () => Promise<Blob>; name: string; open?: () => void }) {
+// A file's photo: from its bytes when they are on this device, otherwise the small picture
+// that came with the request. The bytes are loaded once per file: the parent re-renders many
+// times a second while files move.
+export function Thumb({
+  id,
+  load,
+  src,
+  name,
+  open,
+}: {
+  id: string;
+  load?: () => Promise<Blob>;
+  src?: string;
+  name: string;
+  open?: () => void;
+}) {
   const [url, setUrl] = useState("");
   const loader = useRef(load);
   loader.current = load;
   useEffect(() => {
+    if (!loader.current) return;
     let alive = true,
       made = "";
-    loader.current()
+    loader
+      .current()
       .then((blob) => {
         if (!alive || blob.size > 30 * 1024 * 1024) return;
         made = URL.createObjectURL(blob);
@@ -60,10 +75,19 @@ export function Thumb({ id, load, name, open }: { id: string; load: () => Promis
       alive = false;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [id]);
+  }, [id, !!load]);
+  const shown = url || src;
+  const picture = shown ? <img src={shown} alt="" /> : <KindIcon kind="image" />;
+  // Before the file is on this device there is nothing to open: a picture, not a button.
+  if (!open)
+    return (
+      <span className="group-thumb" role="img" aria-label={name} title={name}>
+        {picture}
+      </span>
+    );
   return (
-    <button type="button" className="group-thumb" onClick={open} disabled={!open} aria-label={"Preview " + name} title={name}>
-      {url ? <img src={url} alt="" /> : <KindIcon kind="image" />}
+    <button type="button" className="group-thumb" onClick={open} aria-label={"Preview " + name} title={name}>
+      {picture}
     </button>
   );
 }
@@ -127,7 +151,7 @@ export default function TransferGroup({
   const finishedWord = s.incoming ? "Received" : "Sent";
   const done = s.live === 0 && s.arrived >= s.expected;
   const thumbs = items
-    .filter((t) => kindOf(t.name, t.type) === "image" && local(t))
+    .filter((t) => t.thumb || (kindOf(t.name, t.type) === "image" && local(t)))
     .slice(0, THUMBS);
   const names = items.slice(0, 3).map((t) => t.name);
   const missing = items.filter(
@@ -170,7 +194,7 @@ export default function TransferGroup({
       {thumbs.length ? (
         <div className="group-strip">
           {thumbs.map((t) => (
-            <Thumb key={t.id} id={t.id} load={local(t)!} name={t.name} open={preview(t)} />
+            <Thumb key={t.id} id={t.id} load={local(t)} src={t.thumb} name={t.name} open={preview(t)} />
           ))}
           {s.expected > thumbs.length && (
             <span className="group-more">+{s.expected - thumbs.length}</span>

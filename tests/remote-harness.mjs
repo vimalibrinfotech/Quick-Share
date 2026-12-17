@@ -135,6 +135,7 @@ export async function harness(t, { pipe = "" } = {}) {
   const modules = {
     "./messages": messages,
     "./batches": await load("lib/batches.ts"),
+    "./thumb": await load("lib/thumb.ts"),
     "socket.io-client": { io: () => socket },
     "./client": {
       checksum: (file, options = {}) => digestFile(file, options.onProgress),
@@ -248,5 +249,5 @@ export async function harness(t, { pipe = "" } = {}) {
       await new Promise((r) => setTimeout(r, 2));
     }
   };
-  return { a, b, connect, wait, files, errors, pipes, seen, inbox };
+  return { a, b, connect, wait, files, errors, pipes, seen, inbox, store };
 }

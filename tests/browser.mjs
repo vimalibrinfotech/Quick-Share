@@ -133,8 +133,11 @@ try {
     ];
     await guest.getByLabel("Choose files to send").setInputFiles(outgoing);
     await guest.getByRole("button", { name: "Send files", exact: true }).click();
-    // Sent together, they make one request with one answer.
+    // Sent together, they make one request with one answer. Files that are not photos have
+    // no thumbnail: the request shows their names.
     const together = card(host, outgoing.length + " files");
+    await together.getByText("phone.bin · caption.txt").waitFor();
+    assert.equal(await together.locator(".group-thumb").count(), 0);
     await together.getByRole("button", { name: "Accept all (2)" }).click();
     await cardStatus(together, "Verified");
     for (const file of outgoing)
@@ -199,11 +202,22 @@ try {
     console.log("Nearby messages delivered in both directions.");
     // The laptop previews a photo the phone sent and it saved.
     await select(guest, "chart.png", fixturePng);
+    // The request already shows the photo, before the laptop has accepted anything.
+    const request = host.locator("article").filter({ hasText: "chart.png" });
+    await until(() =>
+      request.locator("img.row-thumb").evaluateAll((imgs) => imgs.length === 1 && imgs[0].complete && imgs[0].naturalWidth > 0),
+    );
+    assert.match(await request.locator("img.row-thumb").getAttribute("src"), /^data:image\/jpeg;base64,/);
     const photo = await accept(host, "chart.png");
     await photo.getByText("Verified", { exact: true }).waitFor();
     await photo.getByRole("button", { name: "Preview" }).click();
     await previewed(host, "chart.png");
     console.log("Nearby preview of a received photo works.");
+    // A file that is not really a picture goes through without a thumbnail.
+    await select(guest, "broken.png", Buffer.from("this is not a picture"));
+    const broken = await accept(host, "broken.png");
+    await broken.getByText("Verified", { exact: true }).waitFor();
+    assert.equal(await broken.locator("img.row-thumb").count(), 0);
     // A second laptop joins by opening the host address and typing the code; the host allows it.
     await host.getByRole("button", { name: "Generate QR" }).click();
     const code = (await host.getByLabel("Join code").innerText()).replace(/\s/g, "");
@@ -231,6 +245,15 @@ try {
     await guest.getByRole("button", { name: "Send files", exact: true }).click();
     const onLaptop = card(host, "2 photos"),
       onOther = card(laptop, "2 photos");
+    // Each device sees both photos on the request before it accepts anything.
+    for (const request of [onLaptop, onOther])
+      await until(() =>
+        request.locator(".group-thumb img").evaluateAll(
+          (imgs) =>
+            imgs.length === 2 &&
+            imgs.every((i) => i.src.startsWith("data:image/jpeg;base64,") && i.complete && i.naturalWidth > 0),
+        ),
+      );
     await onLaptop.getByRole("button", { name: "Accept all (2)" }).click();
     await cardStatus(onLaptop, "Verified");
     for (const f of photos)
@@ -319,6 +342,12 @@ try {
       await a.getByRole("button", { name: "Send files", exact: true }).click();
       // One answer for all of them, given while some are still on their way.
       const group = card(b, fixtures.length + " files");
+      // The one photo among them is shown on the request; the other files show their names.
+      await until(() =>
+        group.locator('.group-thumb img[src^="data:image/jpeg"]').evaluateAll(
+          (imgs) => imgs.length === 1 && imgs[0].complete && imgs[0].naturalWidth > 0,
+        ),
+      );
       await group.getByRole("button", { name: "Accept all (" + fixtures.length + ")" }).click();
       await cardStatus(group, "Verified");
       await cardStatus(card(a, fixtures.length + " files"), "Verified");
@@ -351,8 +380,14 @@ try {
         b.evaluate(async () => {
           const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("picked", { create: true });
           const out = {};
+          // While a file is being written the browser keeps a temporary copy beside it, which
+          // can vanish between listing and reading: skip what is not there any more.
           for await (const [name, handle] of dir.entries())
-            out[name] = Array.from(new Uint8Array(await (await handle.getFile()).arrayBuffer()));
+            try {
+              out[name] = Array.from(new Uint8Array(await (await handle.getFile()).arrayBuffer()));
+            } catch (e) {
+              if (e.name !== "NotFoundError") throw e;
+            }
           return out;
         });
       await until(async () => {
@@ -387,6 +422,7 @@ try {
       textsDelivered: pairs * 2 + 2,
       previewsChecked: fixtureFiles().length + 3,
       batchesChecked: 3,
+      thumbnailsChecked: 4,
       sentToEveryone: 1,
       bytesEachDirection: bytes.length,
       elapsedSeconds: (Date.now() - start) / 1000,

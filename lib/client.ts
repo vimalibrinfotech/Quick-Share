@@ -20,6 +20,9 @@ export type Transfer = {
   // Nearby "send to everyone": the one upload (the carrier) has recipient "*", and each device's
   // copy of it names that carrier here.
   via?: string;
+  // A tiny picture of a photo, shown on the request before it is accepted. It is a small
+  // JPEG, PNG or WebP data URL, kept in memory only and never saved with the transfer.
+  thumb?: string;
 };
 export const EVERYONE = "*";
 export type Batch = { id: string; count: number; bytes: number };

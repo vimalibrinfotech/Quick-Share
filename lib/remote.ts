@@ -12,6 +12,7 @@ import {
   type JoinRequest,
 } from "./client";
 import { uniqueName, validBatch } from "./batches";
+import { validThumb } from "./thumb";
 
 type Room = Partial<Invite> & {
   token: string;
@@ -292,7 +293,12 @@ export class Remote {
   }
   private publish() {
     const list = [...this.items.values()].sort((a, b) => b.created - a.created);
-    sessionStorage.setItem(storageKey(this.room), JSON.stringify(list));
+    // Thumbnails stay out of storage: many photos would fill its small quota. A sender that
+    // offers again after a reload brings them back.
+    sessionStorage.setItem(
+      storageKey(this.room),
+      JSON.stringify(list.map(({ thumb: _thumb, ...rest }) => rest)),
+    );
     this.notify(list, !!this.online, this.route);
   }
   private post(data: unknown) {
@@ -565,6 +571,7 @@ export class Remote {
         t = {
           ...p,
           batch: p.batch && validBatch(p.batch)!,
+          thumb: validThumb(p.thumb),
           name: p.name.replace(/[\\/\x00-\x1f]/g, "_"),
           sender: this.room.role === "owner" ? "guest" : "owner",
           recipient: this.room.role,
@@ -584,6 +591,8 @@ export class Remote {
         t.size !== p.size
       )
         throw Error("Conflicting offer.");
+      // After a reload the offer comes again: it brings the thumbnail back.
+      if (!t.thumb) t.thumb = validThumb(p.thumb);
       if (t.state === "active" || t.state === "paused") await this.disk(t);
       // A file of a batch accepted as a whole starts without asking again.
       if (fresh && t.batch && this.accepted.has(t.batch.id))
@@ -963,7 +972,7 @@ export class Remote {
       clearTimeout(timer);
     }
   }
-  async send(file: File, batch?: Batch) {
+  async send(file: File, batch?: Batch, thumb?: string) {
     if (!this.online) throw Error("Wait for the other device to connect.");
     if (file.size > 20 * 1024 ** 3) throw Error("File exceeds 20 GiB.");
     const expected = await checksum(file),
@@ -982,6 +991,7 @@ export class Remote {
       created: Date.now(),
       updated: Date.now(),
       ...(batch ? { batch } : {}),
+      ...(validThumb(thumb) ? { thumb } : {}),
     };
     this.sources.set(id, file);
     this.sent.set(id, file);

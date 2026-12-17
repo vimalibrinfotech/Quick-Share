@@ -137,7 +137,11 @@ export default function TransferRow({
       <div className="row transfer-head" style={{ justifyContent: "space-between" }}>
         <div className="row transfer-info">
           <span className="row-kind">
-            <KindIcon kind={kindOf(t.name, t.type)} />
+            {t.thumb ? (
+              <img className="row-thumb" src={t.thumb} alt="" />
+            ) : (
+              <KindIcon kind={kindOf(t.name, t.type)} />
+            )}
             <span className={"row-direction " + (incoming ? "in" : "out")} aria-label={incoming ? "Incoming" : "Outgoing"}>
               {incoming ? <ArrowDownLeft /> : <ArrowUpRight />}
             </span>

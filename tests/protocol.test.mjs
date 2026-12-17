@@ -241,3 +241,39 @@ test("files sent together are accepted once, including ones offered after the an
   );
   assert.deepEqual(errors, []);
 });
+
+test("a photo's thumbnail arrives with its offer, stays out of storage and comes back on a reload", async (t) => {
+  const h = await harness(t),
+    { a, b, connect, wait, store, errors } = h;
+  connect();
+  const thumb = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP" + "A".repeat(300) + "==";
+  await a.send(new File([randomBytes(2000)], "one.jpg"), undefined, thumb);
+  await a.send(new File([randomBytes(2000)], "two.jpg"));
+  await wait(() => b.items.size === 2);
+  const get = (name) => [...b.items.values()].find((x) => x.name === name);
+  assert.equal(get("one.jpg").thumb, thumb);
+  assert.equal(get("two.jpg").thumb, undefined);
+  // Neither side keeps a thumbnail in session storage, where many photos would fill the quota.
+  const stored = [...store.values()].join("");
+  assert.ok(stored.includes("one.jpg"));
+  assert.ok(!stored.includes("data:image") && !stored.includes("/9j/"));
+  // A thumbnail that is not a small picture is dropped; the offer still arrives.
+  const original = a.post;
+  a.post = function (data) {
+    if (data.op === "offer" && data.item.name === "bad.jpg") data.item.thumb = "data:image/svg+xml;base64,PHN2Zz4=";
+    return original.call(this, data);
+  };
+  await a.send(new File([randomBytes(2000)], "bad.jpg"), undefined, thumb);
+  a.post = original;
+  await wait(() => b.items.size === 3);
+  assert.equal(get("bad.jpg").state, "offered");
+  assert.equal(get("bad.jpg").thumb, undefined);
+  // After a reload the receiver has the request without its thumbnail; the sender's next offer
+  // (sent again on every reconnect) brings it back.
+  get("one.jpg").thumb = undefined;
+  a.reset();
+  b.reset();
+  connect();
+  await wait(() => get("one.jpg").thumb === thumb);
+  assert.deepEqual(errors, []);
+});

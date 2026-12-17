@@ -2657,3 +2657,18 @@ html.viewer-open body {
     padding-left: 10px;
   }
 }
+
+/* ---------- Photo thumbnails on a request ---------- */
+.row-thumb {
+  display: block;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--tint);
+}
+span.group-thumb {
+  cursor: default;
+}

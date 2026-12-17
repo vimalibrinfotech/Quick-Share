@@ -54,6 +54,8 @@ import TransferRow, { type Verification } from "./transfer-row";
 import TransferGroup from "./transfer-group";
 import FanoutCard from "./fanout-card";
 import { groupTransfers } from "../lib/batches";
+import { makeThumb, THUMBS_PER_REQUEST } from "../lib/thumb";
+import { kindOf } from "../lib/preview";
 import Messages from "./messages";
 import Viewer, { type PreviewSource } from "./viewer";
 import { FileChip } from "./file-kind";
@@ -391,10 +393,18 @@ export default function Page() {
         files.length > 1
           ? { id: uuid(), count: files.length, bytes: files.reduce((n, f) => n + f.size, 0) }
           : undefined;
+      // The first few photos go with a tiny picture of themselves, so the other device sees
+      // what is coming before it accepts.
+      let pictured = 0;
       for (const file of files) {
         setWorking(isRemote ? "Checking " + file.name : "Sending request…");
-        if (isRemote) await remote.current!.send(file, batch);
-        else await local.current!.send(file, target, batch);
+        const thumb =
+          pictured < THUMBS_PER_REQUEST && kindOf(file.name, file.type) === "image"
+            ? await makeThumb(file)
+            : undefined;
+        if (thumb) pictured++;
+        if (isRemote) await remote.current!.send(file, batch, thumb);
+        else await local.current!.send(file, target, batch, thumb);
         setFiles((prev) => prev.filter((f) => f !== file));
       }
       setNote("Request sent. Waiting for receiver approval.");
