@@ -1,10 +1,17 @@
 package online.vimalshare.velora
 
+import android.Manifest
+import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Process
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -17,6 +24,8 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.ByteArrayInputStream
@@ -26,12 +35,23 @@ import java.io.File
  * The app's one screen: a WebView that shows Velora's web UI.
  *
  * The UI is served by the Velora Nearby server, the same Node code the desktop app runs, which
- * lives inside this app (see NodeRuntime). The WebView talks to it on 127.0.0.1, this phone only.
- * Nothing is fetched from the internet.
+ * lives inside this app. ShareService starts it and keeps it running when this screen is closed.
+ * The WebView talks to it on 127.0.0.1, this phone only. Nothing is fetched from the internet.
  */
 class MainActivity : ComponentActivity() {
   private lateinit var web: WebView
   private lateinit var status: TextView
+  private var ready = false
+  private var askingForNotifications = false
+
+  // Android 13 and later ask the user before an app may show notifications. A "no" changes
+  // nothing about sharing; only the "Velora is sharing" notification stays hidden.
+  private val notificationPermission =
+    registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      askingForNotifications = false
+      if (granted) startSharing() // shows the notification now that it may
+      offerBatterySettingsOnce()
+    }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -80,14 +100,51 @@ class MainActivity : ComponentActivity() {
       }
     }
 
-    // Unpacking and starting Node take a moment, so none of it may block the screen.
-    Thread { startServerAndWait() }.start()
+    startSharing()
+    askForNotificationsOnce()
+    // Unpacking and starting Node take a moment, so waiting for it may not block the screen.
+    Thread { waitForServer() }.start()
   }
 
-  private fun startServerAndWait() {
+  /** Starts ShareService, or does nothing when it already runs. Allowed now: this screen is visible. */
+  private fun startSharing() =
+    ContextCompat.startForegroundService(this, Intent(this, ShareService::class.java))
+
+  private fun askForNotificationsOnce() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+    val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+    if (prefs.getBoolean(ASKED_NOTIFICATIONS, false)) return
+    prefs.edit().putBoolean(ASKED_NOTIFICATIONS, true).apply()
+    askingForNotifications = true
+    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+  }
+
+  /**
+   * Some phone makers stop background apps to save battery, even ones that show a notification.
+   * Once, after sharing has started, offer the system page where the user can let Velora run.
+   */
+  private fun offerBatterySettingsOnce() {
+    if (!ready || askingForNotifications || isFinishing) return
+    val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+    if (prefs.getBoolean(ASKED_BATTERY, false)) return
+    if (getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
+    prefs.edit().putBoolean(ASKED_BATTERY, true).apply()
+    AlertDialog.Builder(this)
+      .setTitle("Keep sharing with the screen off")
+      .setMessage(
+        "Some phones stop apps in the background to save battery. To keep Velora sharing, " +
+          "open the battery settings and let Velora run without limits.",
+      )
+      .setPositiveButton("Open settings") { _, _ ->
+        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+      }
+      .setNegativeButton("Not now", null)
+      .show()
+  }
+
+  private fun waitForServer() {
     try {
-      val bundle = AppBundle.prepare(applicationContext)
-      NodeRuntime.start(applicationContext, bundle)
       val hostFile = File(NodeRuntime.dataDir(applicationContext), HostFile.NAME)
       val deadline = System.currentTimeMillis() + START_TIMEOUT_MS
       while (System.currentTimeMillis() < deadline) {
@@ -121,6 +178,8 @@ class MainActivity : ComponentActivity() {
     web.loadUrl(server.url)
     web.visibility = View.VISIBLE
     status.visibility = View.GONE
+    ready = true
+    offerBatterySettingsOnce()
   }
 
   private fun isServer(url: Uri, port: Int) =
@@ -136,6 +195,9 @@ class MainActivity : ComponentActivity() {
 
   private companion object {
     const val TAG = "Velora"
+    const val PREFS = "velora"
+    const val ASKED_NOTIFICATIONS = "asked_notifications"
+    const val ASKED_BATTERY = "asked_battery"
     const val START_TIMEOUT_MS = 20_000L
     const val POLL_MS = 100L
   }

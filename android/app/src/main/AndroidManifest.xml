@@ -5,6 +5,17 @@
          to reach it on 127.0.0.1. Android treats both as network use. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Keep sharing while no screen of the app is open (ShareService). "connectedDevice" is the
+         kind of background work: talking to other devices over the network. Android requires
+         one network permission with it; CHANGE_WIFI_MULTICAST_STATE is the weakest of them. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Keep the CPU and Wi-Fi awake during transfers with the screen off. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android 13 and later ask the user before the "Velora is sharing" notification may show. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- allowBackup is off: Velora keeps pairing tokens and transfer records that must not
          be copied to a cloud backup or to another phone. cleartext http is allowed only for
          127.0.0.1 (see network_security_config.xml). -->
@@ -24,6 +35,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Not exported: no other app can start or stop sharing. -->
+        <service
+            android:name=".ShareService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
     </application>
 
 </manifest>

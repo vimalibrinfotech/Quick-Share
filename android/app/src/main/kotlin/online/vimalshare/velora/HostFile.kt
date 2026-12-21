@@ -1,6 +1,7 @@
 package online.vimalshare.velora
 
 import org.json.JSONObject
+import java.io.File
 
 /** What the Node server has told the app so far. */
 sealed interface HostState {
@@ -34,6 +35,21 @@ object HostFile {
       }
     } catch (e: org.json.JSONException) {
       HostState.Waiting
+    }
+  }
+
+  /** The text main.mjs writes when the server fails; Kotlin writes the same when it fails before Node runs. */
+  fun failure(pid: Int, message: String): String =
+    JSONObject().put("pid", pid).put("error", message).toString()
+
+  /** Replaces the file in one step, so a reader never sees half of it. */
+  fun write(file: File, text: String) {
+    file.parentFile?.mkdirs()
+    val next = File(file.path + ".new")
+    next.writeText(text)
+    if (!next.renameTo(file)) {
+      next.delete()
+      error("Could not write " + file.name)
     }
   }
 }
