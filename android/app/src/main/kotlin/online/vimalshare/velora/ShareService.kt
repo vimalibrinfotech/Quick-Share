@@ -14,6 +14,9 @@ import android.os.Process
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -27,6 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ShareService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
+  private var addressTimer: ScheduledExecutorService? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,7 +52,14 @@ class ShareService : Service() {
 
   private fun startServer() {
     try {
+      // The first list is written before Node starts, so it never starts without knowing its addresses.
+      val watcher = AddressWatcher(
+        read = { Addresses.current() },
+        write = { HostFile.write(NodeRuntime.addressesFile(applicationContext), it) },
+      )
+      watcher.tick()
       NodeRuntime.start(applicationContext, AppBundle.prepare(applicationContext))
+      watchAddresses(watcher)
     } catch (e: Throwable) {
       Log.e(TAG, "Could not start the server", e)
       val message = e.message ?: e.javaClass.simpleName
@@ -58,11 +69,29 @@ class ShareService : Service() {
       }
       SharingNotification.show(this, "Velora could not start: $message")
       Handler(Looper.getMainLooper()).post {
+        stopWatching()
         releaseLocks()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
         stopSelf()
       }
     }
+  }
+
+  /** Every few seconds: has the phone got a new address (hotspot on) or lost one (hotspot off)? */
+  @Synchronized
+  private fun watchAddresses(watcher: AddressWatcher) {
+    if (addressTimer != null) return
+    addressTimer = Executors.newSingleThreadScheduledExecutor().also {
+      it.scheduleWithFixedDelay({
+        runCatching { watcher.tick() }.onFailure { e -> Log.w(TAG, "Could not publish the addresses", e) }
+      }, ADDRESS_CHECK_SECONDS, ADDRESS_CHECK_SECONDS, TimeUnit.SECONDS)
+    }
+  }
+
+  @Synchronized
+  private fun stopWatching() {
+    addressTimer?.shutdownNow()
+    addressTimer = null
   }
 
   private fun holdLocks() {
@@ -95,6 +124,7 @@ class ShareService : Service() {
    * them (and the server) straight back.
    */
   private fun stopSharing() {
+    stopWatching()
     releaseLocks()
     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
@@ -103,6 +133,7 @@ class ShareService : Service() {
   }
 
   override fun onDestroy() {
+    stopWatching()
     releaseLocks()
     super.onDestroy()
   }
@@ -111,6 +142,7 @@ class ShareService : Service() {
     const val ACTION_STOP = "online.vimalshare.velora.STOP_SHARING"
     private const val TAG = "Velora"
     private const val LOCK_TAG = "velora:sharing"
+    private const val ADDRESS_CHECK_SECONDS = 3L
     private val starting = AtomicBoolean(false)
   }
 }

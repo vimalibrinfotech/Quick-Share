@@ -192,6 +192,17 @@ export default function Page() {
       void run(() => newQr(snap.address));
     }
   }, [host, snap?.address]);
+  // The address the QR code was made for can go away: Wi-Fi is left, a hotspot is switched off.
+  // Make it again for the address the server offers now. An address the user picked that is still
+  // in the list is left alone.
+  const addressList = snap?.adapters?.map((a) => a.address).join(",") ?? "";
+  useEffect(() => {
+    if (!host || !fresh.current || !snap?.address || !snap.adapters) return;
+    if (!address || address === snap.address) return;
+    if (snap.adapters.some((a) => a.address === address)) return;
+    setAddress(snap.address);
+    void run(() => newQr(snap.address));
+  }, [host, snap?.address, addressList]);
   useEffect(() => {
     if (!room || !isRemote) return;
     const client = new Remote(

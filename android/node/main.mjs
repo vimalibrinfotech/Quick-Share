@@ -9,8 +9,10 @@
 //   VELORA_DOWNLOADS  folder where received files are placed
 //   VELORA_NAME       how this phone is shown to other devices
 //   VELORA_ROOT       the unpacked bundle (default: the folder of this file)
-//   VELORA_ADDRESSES  JSON [{ "label": "wlan0", "address": "192.168.43.1" }, ...]; when it is
-//                     missing the server asks the system itself
+//   VELORA_ADDRESSES  JSON [{ "label": "wlan0", "address": "192.168.43.1" }, ...]: the phone's
+//                     addresses when Node starts; when it is missing the server asks the system itself
+//   VELORA_ADDRESSES_FILE  file with the same JSON, which the app rewrites whenever the phone's
+//                     addresses change (a hotspot starts or stops). Node follows it without a restart.
 //   VELORA_PORT       default 4242; if it is taken, any free port is used instead
 //
 // When the server is up (or has failed), host.json is written to VELORA_DATA:
@@ -19,7 +21,7 @@
 // The url carries the host token, so it is never printed to the log.
 import path from "node:path";
 import { networkInterfaces } from "node:os";
-import { rmSync } from "node:fs";
+import { rmSync, statSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { startLocal } from "./server/local.mjs";
 import { saveJSON } from "./server/util.mjs";
@@ -34,18 +36,48 @@ if (!data) {
 const hostFile = path.join(data, "host.json");
 const report = (info) => saveJSON(hostFile, { pid: process.pid, ...info });
 
-function addresses() {
-  if (!env.VELORA_ADDRESSES) return undefined;
-  try {
-    const list = JSON.parse(env.VELORA_ADDRESSES);
-    return list.filter((a) => typeof a?.address === "string").map((a) => ({
-      label: String(a.label || "Wi-Fi"),
-      address: a.address,
-    }));
-  } catch {
-    return undefined;
-  }
+// Keeps only well-formed entries of a list of { label, address }.
+function cleanList(list) {
+  if (!Array.isArray(list)) return undefined;
+  return list
+    .filter((a) => typeof a?.address === "string")
+    .map((a) => ({ label: String(a.label || "Wi-Fi"), address: a.address }));
 }
+
+// The server asks for this list on every request, so the file is looked at most once a second
+// and read only when it changed. A missing or broken file keeps the last good list.
+function addressList() {
+  let last = (() => {
+    try {
+      return cleanList(JSON.parse(env.VELORA_ADDRESSES));
+    } catch {
+      return undefined;
+    }
+  })();
+  const file = env.VELORA_ADDRESSES_FILE;
+  if (!file) return last && (() => last);
+  let checked = 0,
+    seen = "";
+  return () => {
+    const now = Date.now();
+    if (now - checked < 1000) return last;
+    checked = now;
+    try {
+      const info = statSync(file);
+      const signature = info.mtimeMs + ":" + info.size;
+      if (signature !== seen) {
+        const list = cleanList(JSON.parse(readFileSync(file, "utf8")));
+        seen = signature;
+        if (list) last = list;
+      }
+    } catch {
+      // missing, half-written or not JSON: keep what we had
+    }
+    return last;
+  };
+}
+
+const adapters = addressList();
 
 async function start(port) {
   return startLocal({
@@ -54,7 +86,7 @@ async function start(port) {
     data,
     destination: env.VELORA_DOWNLOADS || undefined,
     name: env.VELORA_NAME || undefined,
-    adapters: addresses(),
+    adapters,
   });
 }
 

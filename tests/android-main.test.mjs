@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -117,4 +117,62 @@ test("main.mjs refuses to start without a private data folder", async (t) => {
   const main = runMain(t, app, { VELORA_DATA: "" });
   assert.equal(await main.exited, 1);
   assert.match(main.log(), /VELORA_DATA is not set/);
+});
+
+test("main.mjs follows addresses.json while it runs, and keeps the last good list when the file breaks", async (t) => {
+  const app = unpackedApp(t);
+  mkdirSync(app.data, { recursive: true });
+  const file = path.join(app.data, "addresses.json");
+  // The app writes the file in one step, like this.
+  const write = (list) => {
+    writeFileSync(file + ".new", JSON.stringify(list));
+    renameSync(file + ".new", file);
+  };
+  write([{ label: "wlan0", address: "10.0.2.15" }]);
+  const main = runMain(t, app, { VELORA_PORT: "0", VELORA_ADDRESSES_FILE: file });
+  const info = await main.hostInfo();
+  const base = "http://127.0.0.1:" + info.port;
+  const token = info.url.split("host=")[1];
+  const state = async () =>
+    (await fetch(base + "/api/state", { headers: { authorization: "Bearer " + token } })).json();
+  const invite = async () =>
+    (
+      await fetch(base + "/api/invite", {
+        method: "POST",
+        headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: "{}",
+      })
+    ).json();
+  const until = async (check, what) => {
+    for (let i = 0; i < 100; i++) {
+      if (await check()) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("Timed out waiting for " + what + ". Log:\n" + main.log());
+  };
+
+  assert.deepEqual((await state()).adapters.map((a) => a.address), ["10.0.2.15"]);
+
+  // The hotspot starts: the app rewrites the file, and Node picks it up without a restart.
+  write([
+    { label: "ap0", address: "192.168.43.1" },
+    { label: "wlan0", address: "10.0.2.15" },
+  ]);
+  await until(async () => (await state()).address === "192.168.43.1", "the hotspot address");
+  assert.deepEqual((await state()).adapters.map((a) => a.address), ["192.168.43.1", "10.0.2.15"]);
+  assert.match((await invite()).url, /^http:\/\/192\.168\.43\.1:\d+\/#/);
+
+  // A broken or missing file never empties the list: the last good one stays.
+  writeFileSync(file, "{not json");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual((await state()).adapters.map((a) => a.address), ["192.168.43.1", "10.0.2.15"]);
+  rmSync(file);
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual((await state()).adapters.map((a) => a.address), ["192.168.43.1", "10.0.2.15"]);
+
+  // The hotspot stops and a good file is written again: that is followed too, and the QR address
+  // that was saved falls back to what is left.
+  write([{ label: "wlan0", address: "10.0.2.15" }]);
+  await until(async () => (await state()).adapters.length === 1, "the hotspot to go away");
+  assert.equal((await state()).address, "10.0.2.15");
 });

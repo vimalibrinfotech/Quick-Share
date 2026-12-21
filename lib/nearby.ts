@@ -99,7 +99,13 @@ export class Nearby {
     document.addEventListener("visibilitychange", this.onVisible);
     this.poll = setInterval(() => {
       const active = this.state?.transfers.some((t) => t.state === "active");
-      if (!this.socket.connected || !this.reachable || (active && Date.now() - this.snapshotAt > 12_000))
+      // The host's own addresses can change with no event on the page (a phone's hotspot is switched
+      // on from the quick settings), so the host looks again every few seconds while it is on screen.
+      const addressesMayChange =
+        this.state?.adapters !== undefined &&
+        document.visibilityState === "visible" &&
+        Date.now() - this.snapshotAt > 5_000;
+      if (!this.socket.connected || !this.reachable || addressesMayChange || (active && Date.now() - this.snapshotAt > 12_000))
         void this.refresh().catch(() => this.connection(false));
     }, 2500);
   }

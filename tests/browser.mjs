@@ -120,6 +120,39 @@ const bytes = Buffer.alloc(Number(process.env.BROWSER_BYTES || 1048576), 0xab);
 let local, publicService;
 try {
   if (!process.env.PUBLIC_TEST_ORIGIN) {
+    // A phone's hotspot can start or stop while the dashboard is open. The QR code follows the
+    // address list: when the address it was made for is gone it is made again for the one the
+    // server offers, and an address the user picked that still exists is never replaced.
+    {
+      const wifi = { address: "10.0.2.15", label: "wlan0" },
+        hotspot = { address: "192.168.43.1", label: "ap0" };
+      let addresses = [wifi];
+      const h = await harness({ adapters: () => addresses });
+      try {
+        const p = await page();
+        await p.goto(h.hostUrl);
+        await p.getByAltText("Single-use pairing QR code").waitFor();
+        const shown = () => p.locator(".join-address").textContent();
+        assert.match(await shown(), /^10\.0\.2\.15:/);
+        // Wi-Fi is replaced by the hotspot: no tap, the QR and the list follow.
+        addresses = [hotspot];
+        await until(async () => /^192\.168\.43\.1:/.test((await shown()) ?? ""), 20000);
+        // Both are there again and the user picks Wi-Fi: the choice stays when the list changes.
+        addresses = [hotspot, wifi];
+        await p.getByRole("button", { name: /^Settings/ }).click();
+        const picker = p.getByLabel("Hotspot interface");
+        await until(async () => (await picker.locator("option").count()) === 2, 20000);
+        await picker.selectOption(wifi.address);
+        await p.getByRole("button", { name: /^Workspace/ }).click();
+        await until(async () => /^10\.0\.2\.15:/.test((await shown()) ?? ""), 20000);
+        addresses = [wifi, hotspot, { address: "172.20.10.1", label: "wlan1" }];
+        await new Promise((r) => setTimeout(r, 8000));
+        assert.match(await shown(), /^10\.0\.2\.15:/);
+        console.log("The QR code follows the phone's addresses and keeps the user's choice.");
+      } finally {
+        await h.cleanup();
+      }
+    }
     local = await harness();
     const host = await page(),
       guest = await page();

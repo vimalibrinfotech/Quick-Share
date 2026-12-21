@@ -27,6 +27,9 @@ object NodeRuntime {
   /** Where the private data lives: outside the unpacked bundle, so an app update keeps it. */
   fun dataDir(context: Context) = File(context.filesDir, "data")
 
+  /** The phone's current addresses, rewritten by ShareService whenever they change. Node follows it. */
+  fun addressesFile(context: Context) = File(dataDir(context), "addresses.json")
+
   /** Where received files are placed for now. Step 6 copies them on into the phone's Downloads. */
   fun receivedDir(context: Context) = File(context.filesDir, "received")
 
@@ -44,7 +47,8 @@ object NodeRuntime {
       "VELORA_DATA" to data.path,
       "VELORA_DOWNLOADS" to received.path,
       "VELORA_NAME" to Build.MODEL,
-      "VELORA_ADDRESSES" to Addresses.toJson(Addresses.current()),
+      "VELORA_ADDRESSES" to Addresses.toJson(Addresses.current()), // the list at start; the file below updates it
+      "VELORA_ADDRESSES_FILE" to addressesFile(context).path,
     ).forEach { (name, value) -> Os.setenv(name, value, true) }
 
     // A stack of 4 MB: Node's default thread stack on Android is too small for it.

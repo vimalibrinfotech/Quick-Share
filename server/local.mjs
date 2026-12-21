@@ -49,7 +49,12 @@ export async function startLocal(options = {}) {
   const hostName = options.name || os.hostname(),
     chunkSize = limit(options.chunkSize, 262144, 16384, maxChunkSize);
   const maxSize = limit(options.maxSize, 20 * GiB, 1, 20 * GiB);
-  const adapters = () => options.adapters ?? interfaces();
+  // `options.adapters` is a list, or a function asked each time: on a phone the hotspot can start
+  // after the server, and its address has to be accepted from then on.
+  const adapters = () =>
+    typeof options.adapters === "function"
+      ? options.adapters()
+      : (options.adapters ?? interfaces());
   const chooseAddress = () =>
     adapters().find((a) => a.address === settings.address)?.address ||
     adapters()[0]?.address;
@@ -295,7 +300,7 @@ export async function startLocal(options = {}) {
         if (!adapters().some((a) => a.address === address))
           fail(
             409,
-            "Connect the laptop to a personal hotspot, then refresh the network list.",
+            "Connect to a private Wi-Fi network or turn on a hotspot, then refresh the network list.",
           );
         settings.address = address;
         saveJSON(settingsFile, settings);
