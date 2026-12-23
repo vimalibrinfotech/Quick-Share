@@ -65,6 +65,8 @@ export default function Page() {
   const [cfg, setCfg] = useState<Config>(),
     [token, setToken] = useState(""),
     [room, setRoom] = useState<Room>();
+  // The device that hosts Nearby: a laptop with the desktop app, or a phone with the Android app.
+  const hostWord = cfg?.hostKind === "phone" ? "phone" : "laptop";
   const [snap, setSnap] = useState<Snapshot>(),
     [items, setItems] = useState<Transfer[]>([]),
     [online, setOnline] = useState(false),
@@ -664,7 +666,7 @@ export default function Page() {
               reselectAll={(files) => reselectAll(items, files)}
               acceptHint={
                 !isRemote && !host
-                  ? "Accepting temporarily stores a copy on the group laptop until verification, cancellation or expiry."
+                  ? `Accepting temporarily stores a copy on the group ${hostWord} until verification, cancellation or expiry.`
                   : undefined
               }
             />
@@ -718,7 +720,7 @@ export default function Page() {
           <Monitor />
           <div>
             <strong>
-              {host ? "Host laptop" : isRemote ? "Web client" : "This device"}
+              {host ? `Host ${hostWord}` : isRemote ? "Web client" : "This device"}
             </strong>
             <small>{isRemote ? "Internet sharing" : "Nearby sharing"}</small>
           </div>
@@ -945,7 +947,7 @@ export default function Page() {
                             ? "Scan this code with your phone camera."
                             : me
                               ? "Files travel over your local network."
-                              : "Scan the code shown on the host laptop, or type its 6-digit code."}
+                              : `Scan the code shown on the host ${hostWord}, or type its 6-digit code.`}
                       </p>
                     </div>
                     <span className="card-icon">
@@ -994,7 +996,7 @@ export default function Page() {
                           <span className="join-address">
                             {new URL(invite.url).host}
                           </span>{" "}
-                          on the other laptop and type this code
+                          on the other device and type this code
                         </small>
                       )}
                       {(invite.codeExpires ?? 0) > clock ? (
@@ -1259,11 +1261,11 @@ export default function Page() {
                   </label>
                   {!isRemote && target === EVERYONE ? (
                     <small>
-                      Uploads once: the laptop keeps one copy and every device takes it from there.
+                      Uploads once: the {hostWord} keeps one copy and every device takes it from there.
                     </small>
                   ) : (
                     !isRemote && !host && target && target !== "host" && (
-                      <small>The host laptop stores a temporary copy until the receiver verifies the file.</small>
+                      <small>The host {hostWord} stores a temporary copy until the receiver verifies the file.</small>
                     )
                   )}
                   <button
@@ -1397,7 +1399,9 @@ export default function Page() {
                 <p>
                   {isRemote
                     ? "Both peers must stay online. Relay traffic uses internet data."
-                    : "Use a trusted Wi-Fi network. Connect both devices to the same hotspot and allow Velora through the laptop firewall on the private network."}
+                    : hostWord === "phone"
+                      ? "Use a trusted Wi-Fi network. Connect both devices to the same hotspot."
+                      : "Use a trusted Wi-Fi network. Connect both devices to the same hotspot and allow Velora through the laptop firewall on the private network."}
                 </p>
               </div>
               {!isRemote && (

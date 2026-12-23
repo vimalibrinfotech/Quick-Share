@@ -127,13 +127,16 @@ try {
       const wifi = { address: "10.0.2.15", label: "wlan0" },
         hotspot = { address: "192.168.43.1", label: "ap0" };
       let addresses = [wifi];
-      const h = await harness({ adapters: () => addresses });
+      const h = await harness({ adapters: () => addresses, hostKind: "phone" });
       try {
         const p = await page();
         await p.goto(h.hostUrl);
         await p.getByAltText("Single-use pairing QR code").waitFor();
         const shown = () => p.locator(".join-address").textContent();
         assert.match(await shown(), /^10\.0\.2\.15:/);
+        // The Android app hosts, so the screen says phone, and "other device" where a laptop was meant.
+        await p.getByText("Host phone", { exact: true }).waitFor();
+        assert.match(await p.locator(".join-code").first().textContent(), /on the other device/);
         // Wi-Fi is replaced by the hotspot: no tap, the QR and the list follow.
         addresses = [hotspot];
         await until(async () => /^192\.168\.43\.1:/.test((await shown()) ?? ""), 20000);
@@ -158,6 +161,8 @@ try {
       guest = await page();
     await host.goto(local.hostUrl);
     await host.getByAltText("Single-use pairing QR code").waitFor();
+    // The desktop app does not say what it is, so the screen keeps saying laptop.
+    await host.getByText("Host laptop", { exact: true }).waitFor();
     const invite = await local.call("/api/invite", local.hostToken, {});
     await guest.goto(invite.body.url);
     const outgoing = [

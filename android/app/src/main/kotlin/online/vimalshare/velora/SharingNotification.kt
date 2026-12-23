@@ -14,10 +14,11 @@ import androidx.core.app.NotificationCompat
  */
 object SharingNotification {
   const val ID = 1
+  private const val STOPPED_ID = 2
   private const val CHANNEL = "sharing"
   const val READY = "Other devices can join and send files."
 
-  fun build(context: Context, text: String = READY): Notification {
+  private fun ensureChannel(context: Context) {
     // Low importance: it stays in the shade without sound or a pop-up.
     context.getSystemService(NotificationManager::class.java).createNotificationChannel(
       NotificationChannel(CHANNEL, "Sharing", NotificationManager.IMPORTANCE_LOW).apply {
@@ -25,6 +26,10 @@ object SharingNotification {
         setShowBadge(false)
       },
     )
+  }
+
+  fun build(context: Context, text: String = READY): Notification {
+    ensureChannel(context)
     // Immutable: no other app can change what these do.
     val open = PendingIntent.getActivity(
       context, 0,
@@ -47,6 +52,27 @@ object SharingNotification {
       .setContentIntent(open)
       .addAction(0, "Stop sharing", stop)
       .build()
+  }
+
+  /**
+   * Said once when sharing ended by itself, so the user knows it is off and why. Not ongoing: the
+   * user can swipe it away. It stays after the process is gone. Silent when notifications are off.
+   */
+  fun stoppedByItself(context: Context, minutes: Long) {
+    ensureChannel(context)
+    val open = PendingIntent.getActivity(
+      context, 2,
+      context.packageManager.getLaunchIntentForPackage(context.packageName),
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+    val note = NotificationCompat.Builder(context, CHANNEL)
+      .setSmallIcon(R.drawable.ic_launcher_foreground)
+      .setContentTitle("Velora stopped sharing")
+      .setContentText("Nothing happened for $minutes ${if (minutes == 1L) "minute" else "minutes"}. Open Velora to share again.")
+      .setAutoCancel(true)
+      .setContentIntent(open)
+      .build()
+    context.getSystemService(NotificationManager::class.java).notify(STOPPED_ID, note)
   }
 
   /** Changes the text, for example to report that the server could not start. */

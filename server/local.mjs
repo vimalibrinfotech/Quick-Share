@@ -58,6 +58,13 @@ export async function startLocal(options = {}) {
   const chooseAddress = () =>
     adapters().find((a) => a.address === settings.address)?.address ||
     adapters()[0]?.address;
+  // `options.onActivity` is told when a guest does something or a transfer moves (the Android app
+  // stops sharing after a while with none). It must never get in the way of a request.
+  const activity = () => {
+    try {
+      options.onActivity?.();
+    } catch {}
+  };
   const inbox = new Inbox(
     path.join(data, "transfers"),
     options.destination ||
@@ -66,6 +73,7 @@ export async function startLocal(options = {}) {
     maxSize,
     maxChunkSize,
     (t) => {
+      activity();
       for (const device of [t.sender, t.recipient])
         io.to(device).emit("transfer", inbox.view(t));
     },
@@ -109,6 +117,7 @@ export async function startLocal(options = {}) {
   }
   // Create a paired guest device and tell the host dashboard.
   function pair(name) {
+    activity();
     const token = secret(),
       device = id();
     devices[hash(token)] = { id: device, name, until: Date.now() + DAY };
@@ -179,6 +188,8 @@ export async function startLocal(options = {}) {
       if (p === "/api/config" && m === "GET")
         return json(res, {
           mode: "nearby",
+          // "phone" when the Android app hosts: the screen then says phone, not laptop.
+          ...(options.hostKind ? { hostKind: options.hostKind } : {}),
           remoteUrl: options.remoteUrl || "",
           chunkSize,
           maxChunkSize,
@@ -279,6 +290,7 @@ export async function startLocal(options = {}) {
         hash(cookie) === grant.digest
           ? grant.device
           : who(req, bearer);
+      if (device !== "host") activity();
       if (p === "/api/state" && m === "GET") {
         return json(res, {
           device,

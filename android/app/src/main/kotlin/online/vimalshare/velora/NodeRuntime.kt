@@ -2,6 +2,7 @@ package online.vimalshare.velora
 
 import android.content.Context
 import android.os.Build
+import android.os.Environment
 import android.system.Os
 import android.util.Log
 import java.io.File
@@ -30,7 +31,12 @@ object NodeRuntime {
   /** The phone's current addresses, rewritten by ShareService whenever they change. Node follows it. */
   fun addressesFile(context: Context) = File(dataDir(context), "addresses.json")
 
-  /** Where received files are placed for now. Step 6 copies them on into the phone's Downloads. */
+  /** Where Node saves received files, known once [start] has chosen it. */
+  @Volatile
+  var receivedFolder: File? = null
+    private set
+
+  /** The app's private folder for received files: only used when Downloads/Velora cannot be written. */
   fun receivedDir(context: Context) = File(context.filesDir, "received")
 
   @Synchronized
@@ -38,7 +44,13 @@ object NodeRuntime {
     if (started) return
     started = true
     val data = dataDir(context).apply { mkdirs() }
-    val received = receivedDir(context).apply { mkdirs() }
+    // Received files go to Downloads/Velora, where the user sees them (see DownloadsFolder).
+    val received = DownloadsFolder.choose(
+      downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+      fallback = receivedDir(context),
+      log = { Log.w(TAG, it) },
+    )
+    receivedFolder = received
     // Node reads these from the process environment when it starts.
     mapOf(
       "HOME" to context.filesDir.path,

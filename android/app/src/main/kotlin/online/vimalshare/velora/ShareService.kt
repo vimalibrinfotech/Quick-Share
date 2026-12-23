@@ -3,15 +3,16 @@ package online.vimalshare.velora
 import android.app.ActivityManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.util.Log
+import android.media.MediaScannerConnection
 import androidx.core.app.ServiceCompat
 import java.io.File
 import java.util.concurrent.Executors
@@ -30,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ShareService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
-  private var addressTimer: ScheduledExecutorService? = null
+  private var timers: ScheduledExecutorService? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -39,10 +40,15 @@ class ShareService : Service() {
       stopSharing()
       return START_NOT_STICKY
     }
+    // Debug builds can shorten the idle limit (a launch extra) so it can be tested in a minute.
+    if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+      val minutes = intent?.getIntExtra(EXTRA_IDLE_MINUTES, 0) ?: 0
+      if (minutes > 0) idleLimitMs = minutes * 60_000L
+    }
     // First thing: Android ends an app whose foreground service does not show its notification in time.
     ServiceCompat.startForeground(
       this, SharingNotification.ID, SharingNotification.build(this),
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
+      ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
     )
     holdLocks()
     if (starting.compareAndSet(false, true)) Thread { startServer() }.start()
@@ -59,7 +65,7 @@ class ShareService : Service() {
       )
       watcher.tick()
       NodeRuntime.start(applicationContext, AppBundle.prepare(applicationContext))
-      watchAddresses(watcher)
+      startTimers(watcher)
     } catch (e: Throwable) {
       Log.e(TAG, "Could not start the server", e)
       val message = e.message ?: e.javaClass.simpleName
@@ -69,7 +75,7 @@ class ShareService : Service() {
       }
       SharingNotification.show(this, "Velora could not start: $message")
       Handler(Looper.getMainLooper()).post {
-        stopWatching()
+        stopTimers()
         releaseLocks()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
         stopSelf()
@@ -77,21 +83,53 @@ class ShareService : Service() {
     }
   }
 
-  /** Every few seconds: has the phone got a new address (hotspot on) or lost one (hotspot off)? */
+  /** The little jobs that repeat while sharing: follow the phone's addresses, tell Android about received files. */
   @Synchronized
-  private fun watchAddresses(watcher: AddressWatcher) {
-    if (addressTimer != null) return
-    addressTimer = Executors.newSingleThreadScheduledExecutor().also {
-      it.scheduleWithFixedDelay({
-        runCatching { watcher.tick() }.onFailure { e -> Log.w(TAG, "Could not publish the addresses", e) }
+  private fun startTimers(addresses: AddressWatcher) {
+    if (timers != null) return
+    val scanner = ReceivedScanner(
+      list = {
+        NodeRuntime.receivedFolder?.listFiles()?.filter { it.isFile }
+          ?.map { ReceivedScanner.Entry(it.path, it.name, it.lastModified(), it.length()) }
+          .orEmpty()
+      },
+      scan = { paths -> MediaScannerConnection.scanFile(applicationContext, paths.toTypedArray(), null, null) },
+    )
+    val startedAt = System.currentTimeMillis()
+    timers = Executors.newSingleThreadScheduledExecutor().also { timer ->
+      timer.scheduleWithFixedDelay({
+        runCatching { stopIfIdle(startedAt) }.onFailure { e -> Log.w(TAG, "Idle check failed", e) }
+      }, IDLE_CHECK_SECONDS, IDLE_CHECK_SECONDS, TimeUnit.SECONDS)
+      timer.scheduleWithFixedDelay({
+        runCatching { addresses.tick() }.onFailure { e -> Log.w(TAG, "Could not publish the addresses", e) }
       }, ADDRESS_CHECK_SECONDS, ADDRESS_CHECK_SECONDS, TimeUnit.SECONDS)
+      timer.scheduleWithFixedDelay({
+        runCatching { scanner.tick() }.onFailure { e -> Log.w(TAG, "Could not list received files", e) }
+      }, SCAN_CHECK_SECONDS, SCAN_CHECK_SECONDS, TimeUnit.SECONDS)
     }
   }
 
+  /** Ends sharing, with a note saying why, when nothing has happened for too long (see IdlePolicy). */
+  private fun stopIfIdle(startedAt: Long) {
+    val file = File(NodeRuntime.dataDir(applicationContext), ActivityFile.NAME)
+    val lastGuestAt = ActivityFile.at(file.takeIf { it.exists() }?.readText())
+    val stop = IdlePolicy(idleLimitMs).shouldStop(
+      startedAt = startedAt,
+      lastGuestAt = lastGuestAt,
+      lastScreenAt = ScreenState.lastOpenAt,
+      screenOpen = ScreenState.open,
+      now = System.currentTimeMillis(),
+    )
+    if (!stop) return
+    Log.i(TAG, "Nothing happened for ${idleLimitMs / 60_000} minute(s); stopping")
+    SharingNotification.stoppedByItself(this, idleLimitMs / 60_000)
+    Handler(Looper.getMainLooper()).post { stopSharing() }
+  }
+
   @Synchronized
-  private fun stopWatching() {
-    addressTimer?.shutdownNow()
-    addressTimer = null
+  private fun stopTimers() {
+    timers?.shutdownNow()
+    timers = null
   }
 
   private fun holdLocks() {
@@ -99,16 +137,10 @@ class ShareService : Service() {
       wakeLock = getSystemService(PowerManager::class.java)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, LOCK_TAG)
         .apply { setReferenceCounted(false); acquire() }
-    if (wifiLock == null) {
-      // FULL_HIGH_PERF is the only choice before Android 10; Android 14 and later turn it into LOW_LATENCY anyway.
-      @Suppress("DEPRECATION")
-      val mode =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+    if (wifiLock == null)
       wifiLock = applicationContext.getSystemService(WifiManager::class.java)
-        ?.createWifiLock(mode, LOCK_TAG)
+        ?.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, LOCK_TAG)
         ?.apply { setReferenceCounted(false); acquire() }
-    }
   }
 
   private fun releaseLocks() {
@@ -124,7 +156,7 @@ class ShareService : Service() {
    * them (and the server) straight back.
    */
   private fun stopSharing() {
-    stopWatching()
+    stopTimers()
     releaseLocks()
     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
     getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
@@ -133,16 +165,22 @@ class ShareService : Service() {
   }
 
   override fun onDestroy() {
-    stopWatching()
+    stopTimers()
     releaseLocks()
     super.onDestroy()
   }
 
   companion object {
     const val ACTION_STOP = "online.vimalshare.velora.STOP_SHARING"
+    /** Debug builds only: the idle limit in minutes, so a test does not wait 30. */
+    const val EXTRA_IDLE_MINUTES = "idle_minutes"
+    private const val DEFAULT_IDLE_MINUTES = 30L
+    @Volatile private var idleLimitMs = DEFAULT_IDLE_MINUTES * 60_000L
     private const val TAG = "Velora"
     private const val LOCK_TAG = "velora:sharing"
     private const val ADDRESS_CHECK_SECONDS = 3L
+    private const val SCAN_CHECK_SECONDS = 4L
+    private const val IDLE_CHECK_SECONDS = 30L
     private val starting = AtomicBoolean(false)
   }
 }

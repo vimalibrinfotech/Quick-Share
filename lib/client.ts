@@ -47,6 +47,8 @@ export type Snapshot = {
 };
 export type Config = {
   mode: "nearby" | "remote";
+  /** Set to "phone" when the Android app hosts Nearby; the screen then says phone, not laptop. */
+  hostKind?: "phone";
   remoteUrl?: string;
   chunkSize: number;
   maxChunkSize?: number;

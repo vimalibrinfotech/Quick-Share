@@ -2,6 +2,7 @@ package online.vimalshare.velora
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -15,6 +16,8 @@ import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -44,6 +47,16 @@ class MainActivity : ComponentActivity() {
   private var ready = false
   private var askingForNotifications = false
 
+  // The page's "Choose files" button asks the WebView for a file picker, and the WebView asks us.
+  // The answer (the chosen files, or null) must always be given, or the page's button stops working.
+  private var fileChoice: ValueCallback<Array<Uri>>? = null
+  private val pickFiles =
+    registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val callback = fileChoice
+      fileChoice = null
+      callback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
+    }
+
   // Android 13 and later ask the user before an app may show notifications. A "no" changes
   // nothing about sharing; only the "Velora is sharing" notification stays hidden.
   private val notificationPermission =
@@ -69,6 +82,24 @@ class MainActivity : ComponentActivity() {
         allowContentAccess = false // never read content:// URLs
         setSupportMultipleWindows(false)
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+      }
+    }
+    web.webChromeClient = object : WebChromeClient() {
+      override fun onShowFileChooser(
+        view: WebView,
+        callback: ValueCallback<Array<Uri>>,
+        params: FileChooserParams,
+      ): Boolean {
+        fileChoice?.onReceiveValue(null) // a new request replaces one that was never answered
+        fileChoice = callback
+        return try {
+          pickFiles.launch(params.createIntent())
+          true
+        } catch (e: ActivityNotFoundException) {
+          fileChoice = null
+          callback.onReceiveValue(null)
+          false
+        }
       }
     }
     status = TextView(this).apply {
@@ -107,8 +138,25 @@ class MainActivity : ComponentActivity() {
   }
 
   /** Starts ShareService, or does nothing when it already runs. Allowed now: this screen is visible. */
-  private fun startSharing() =
-    ContextCompat.startForegroundService(this, Intent(this, ShareService::class.java))
+  private fun startSharing() {
+    val start = Intent(this, ShareService::class.java)
+    // Debug builds: `am start --ei idle_minutes 1` shortens the auto-stop time for a test.
+    intent?.getIntExtra(ShareService.EXTRA_IDLE_MINUTES, 0)?.takeIf { it > 0 }
+      ?.let { start.putExtra(ShareService.EXTRA_IDLE_MINUTES, it) }
+    ContextCompat.startForegroundService(this, start)
+  }
+
+  // While this screen is open someone is using the app, so sharing is not "idle".
+  override fun onResume() {
+    super.onResume()
+    ScreenState.open = true
+  }
+
+  override fun onPause() {
+    ScreenState.open = false
+    ScreenState.lastOpenAt = System.currentTimeMillis()
+    super.onPause()
+  }
 
   private fun askForNotificationsOnce() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -189,6 +237,8 @@ class MainActivity : ComponentActivity() {
     WebResourceResponse("text/plain", "utf-8", code, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
   override fun onDestroy() {
+    fileChoice?.onReceiveValue(null)
+    fileChoice = null
     web.destroy()
     super.onDestroy()
   }

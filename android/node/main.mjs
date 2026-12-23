@@ -14,6 +14,11 @@
 //   VELORA_ADDRESSES_FILE  file with the same JSON, which the app rewrites whenever the phone's
 //                     addresses change (a hotspot starts or stops). Node follows it without a restart.
 //   VELORA_PORT       default 4242; if it is taken, any free port is used instead
+//   VELORA_ACTIVITY_EVERY_MS  how often activity.json may be written (default 5000)
+//
+// While devices use the server, activity.json ({ "at": <time in ms> }) is kept up to date in
+// VELORA_DATA. The app stops sharing when nothing has happened for a long time. Only guests and
+// transfers count; the phone's own screen is polling all the time.
 //
 // When the server is up (or has failed), host.json is written to VELORA_DATA:
 //   { "pid": <this process>, "port": 4242, "url": "http://127.0.0.1:4242/#host=<secret>" }
@@ -34,6 +39,7 @@ if (!data) {
   process.exit(1);
 }
 const hostFile = path.join(data, "host.json");
+const activityFile = path.join(data, "activity.json");
 const report = (info) => saveJSON(hostFile, { pid: process.pid, ...info });
 
 // Keeps only well-formed entries of a list of { label, address }.
@@ -79,6 +85,18 @@ function addressList() {
 
 const adapters = addressList();
 
+// Called by the server whenever a guest does something or a transfer moves.
+const activityEvery = Number(env.VELORA_ACTIVITY_EVERY_MS || 5000);
+let lastActivity = 0;
+function onActivity() {
+  const now = Date.now();
+  if (now - lastActivity < activityEvery) return;
+  lastActivity = now;
+  try {
+    saveJSON(activityFile, { at: now });
+  } catch {}
+}
+
 async function start(port) {
   return startLocal({
     webRoot: path.join(root, "out"),
@@ -87,6 +105,8 @@ async function start(port) {
     destination: env.VELORA_DOWNLOADS || undefined,
     name: env.VELORA_NAME || undefined,
     adapters,
+    onActivity,
+    hostKind: "phone", // the web screen says "phone" instead of "laptop"
   });
 }
 
@@ -98,8 +118,9 @@ try {
   } catch (e) {
     console.log("The system network list is refused (" + (e.code || e.message) + "); using the app's addresses.");
   }
-  // A host.json left by an earlier run holds an old secret.
+  // A host.json left by an earlier run holds an old secret, and its activity.json an old time.
   rmSync(hostFile, { force: true });
+  rmSync(activityFile, { force: true });
   const wanted = Number(env.VELORA_PORT || 4242);
   const service = await start(wanted).catch((e) => {
     if (e.code !== "EADDRINUSE") throw e;

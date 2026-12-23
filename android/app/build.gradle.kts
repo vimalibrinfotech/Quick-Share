@@ -8,7 +8,7 @@ android {
 
   defaultConfig {
     applicationId = "online.vimalshare.velora" // the app's permanent identity
-    minSdk = 26 // Android 8 and newer
+    minSdk = 30 // Android 11 and newer: apps may create files in Download/ by path (see DownloadsFolder)
     targetSdk = 36
     versionCode = 1
     versionName = "0.0.1"

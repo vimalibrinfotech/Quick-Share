@@ -97,7 +97,7 @@ try {
   const guest = (await call("/api/join", "", { group, token: joinToken, name: "Laptop guest" })).json;
   check("a guest joins with the invite", !!guest?.token && !!guest?.device);
 
-  // 1. Guest (laptop) sends to the host (phone): the file lands in the app's received folder.
+  // 1. Guest (laptop) sends to the host (phone): the file lands in Download/Velora, where the user sees it.
   for (const [name, size] of [["smoke-" + megabytes + "mb.bin", megabytes * 1024 * 1024], ["Ünï photo (1).jpg", 300_001]]) {
     const bytes = randomBytes(size);
     const digest = sha(bytes);
@@ -113,8 +113,21 @@ try {
       done.json?.state === "verified",
       done.json?.state === "verified" ? (size / 1048576 / seconds).toFixed(1) + " MB/s over adb" : "HTTP " + done.status + " " + JSON.stringify(done.json),
     );
-    const stored = adb("shell", "run-as " + pkg + " sha256sum 'files/received/" + name + "'").split(/\s+/)[0];
-    check("guest -> phone: the file on the phone's disk has the same SHA-256", stored === digest);
+    // The server may add " (1)" when an earlier run left a file of that name in Downloads.
+    const saved = done.json?.savedName || name;
+    const where = "/sdcard/Download/Velora/" + saved;
+    const stored = adb("shell", "sha256sum '" + where + "'").split(/\s+/)[0];
+    check("guest -> phone: the file in the phone's Download/Velora folder has the same SHA-256", stored === digest, saved);
+    // Android lists it (the Files app and Gallery read this index).
+    let listed = false;
+    for (let i = 0; i < 20 && !listed; i++) {
+      listed = adb("shell", "content query --uri content://media/external/file --projection _display_name --where \"relative_path='Download/Velora/'\"").includes(saved);
+      if (!listed) await new Promise((r) => setTimeout(r, 500));
+    }
+    check("guest -> phone: Android's media index lists " + saved, listed);
+    // The app can still show it: the host previews the file the server saved.
+    const preview = await call(file + "/preview", hostToken, undefined, { raw: true });
+    check("guest -> phone: the host can preview the saved file", preview.status === 200 && sha(preview.data) === digest);
   }
 
   // 2. Host (phone) sends to the guest (laptop): the guest downloads it from the phone's disk.

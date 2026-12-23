@@ -176,3 +176,61 @@ test("main.mjs follows addresses.json while it runs, and keeps the last good lis
   await until(async () => (await state()).adapters.length === 1, "the hotspot to go away");
   assert.equal((await state()).address, "10.0.2.15");
 });
+
+test("main.mjs records guest activity in activity.json and ignores the host's own requests", async (t) => {
+  const app = unpackedApp(t);
+  mkdirSync(app.data, { recursive: true });
+  // A file left by an earlier run must not count as activity of this one.
+  writeFileSync(path.join(app.data, "activity.json"), JSON.stringify({ at: 1 }));
+  const main = runMain(t, app, { VELORA_PORT: "0", VELORA_ACTIVITY_EVERY_MS: "300" });
+  const info = await main.hostInfo();
+  const base = "http://127.0.0.1:" + info.port;
+  const hostToken = info.url.split("host=")[1];
+  const file = path.join(app.data, "activity.json");
+  const at = () => {
+    try {
+      return JSON.parse(readFileSync(file, "utf8")).at;
+    } catch {
+      return undefined;
+    }
+  };
+  const call = async (p, token, body) =>
+    (
+      await fetch(base + p, {
+        method: body ? "POST" : "GET",
+        headers: { authorization: "Bearer " + token, ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+    ).json();
+  const until = async (check, what) => {
+    for (let i = 0; i < 60; i++) {
+      if (await check()) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("Timed out waiting for " + what + ". Log:\n" + main.log());
+  };
+
+  // The host's own screen polls and invites all the time: no activity.
+  for (let i = 0; i < 3; i++) await call("/api/state", hostToken);
+  const invite = await call("/api/invite", hostToken, {});
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(at(), undefined, "the file of an earlier run is gone and the host's requests write nothing");
+
+  // A guest pairs: that is activity.
+  const [group, joinToken] = new URL(invite.url).hash.slice(6).split(".");
+  const guest = await (
+    await fetch(base + "/api/join", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ group, token: joinToken, name: "Test phone" }),
+    })
+  ).json();
+  await until(() => at() > 1_000_000, "the first activity");
+  const first = at();
+  assert.ok(Date.now() - first < 5000, "the time is current");
+
+  // Later requests by the guest move it forward, at most every VELORA_ACTIVITY_EVERY_MS.
+  await new Promise((r) => setTimeout(r, 400));
+  await call("/api/state", guest.token);
+  await until(() => at() > first, "a later guest request");
+});
